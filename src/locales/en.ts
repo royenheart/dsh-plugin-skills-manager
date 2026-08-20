@@ -2,6 +2,7 @@ import type { SkillManagerKey } from './keys.ts'
 
 /** English dictionary for the skills-manager namespace. */
 export const en: Record<SkillManagerKey, string> = {
+  'nav.workspace-entry': 'Manage skills',
   'nav.session-tab': 'Skills',
   'nav.new-session': 'Manage skills',
   'nav.settings-section': 'Skills',

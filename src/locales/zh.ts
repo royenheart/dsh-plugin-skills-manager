@@ -2,6 +2,7 @@ import type { SkillManagerKey } from './keys.ts'
 
 /** Simplified-Chinese dictionary for the skills-manager namespace. */
 export const zh: Record<SkillManagerKey, string> = {
+  'nav.workspace-entry': '技能管理',
   'nav.session-tab': '技能',
   'nav.new-session': '技能管理',
   'nav.settings-section': '技能',

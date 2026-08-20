@@ -16,6 +16,8 @@
  * Surfaces:
  *   - `settings.section` page for GLOBAL skill settings and a workspace tab
  *     (the workspace list comes from `ctx.workspaces`, so no dsh slot);
+ *   - `sidebar.workspaces.entry` per-workspace overflow-menu entry, when the
+ *     host dsh declares that slot (current dev does; standard rc.8 does not);
  *   - `conversation.view` tab ("技能") beside the trajectory tab for
  *     EXISTING sessions;
  *   - `conversation.input.right` trigger beside the model selector for a
@@ -146,6 +148,7 @@ export function apply(ctx: Context): void {
   registerSettingsSection(slots, t, scope, api, sessions, workspaces)
   registerSessionTab(slots, t, scope, api, sessions)
   registerNewSessionControl(slots, t, scope, api, sessions)
+  registerWorkspaceEntry(slots, t, scope, api, sessions)
 }
 
 function SkillPanel(props: {
@@ -638,6 +641,30 @@ function SkillsTrigger(props: {
         })
       : null,
   )
+}
+
+/**
+ * Workspace-level entry: a per-workspace "技能" row rendered by the workspace
+ * overflow menu. The slot (`sidebar.workspaces.entry`) is declared by current
+ * dsh dev but not by standard rc.8, so this is best-effort: when the slot is
+ * absent we skip registration and the settings-page workspace tab remains the
+ * workspace-management surface.
+ */
+function registerWorkspaceEntry(
+  slots: Slots,
+  t: Translate,
+  scope: BoundScope,
+  api?: { skills?: SkillsApiFace },
+  sessions?: SessionsFace,
+): void {
+  try {
+    slots.register({ name: 'sidebar.workspaces.entry', id: 'skills-manager', label: t('nav.workspace-entry'), order: 100 }, (inject: { workspacePath?: string }) =>
+      React.createElement(SkillPanel, { title: t('page.workspace-title'), scopeKind: 'workspace', scopeKey: inject.workspacePath, t, scope, api, sessions }),
+    )
+  } catch {
+    // Slot not declared by this dsh build: the settings-page workspace tab
+    // still provides workspace management.
+  }
 }
 
 /** Inject one scoped stylesheet (idempotent) matching dsh's design tokens. */

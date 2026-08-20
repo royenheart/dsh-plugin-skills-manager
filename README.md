@@ -41,7 +41,7 @@ pnpm run build
 ## 功能
 
 1. **全局技能设置** — 在 dsh 设置里启用/禁用技能，写入 `settings.yaml` 的 `skills-manager` namespace；技能清单跟随当前会话发现（复用 `skill.list` RPC）。
-2. **工作区覆盖** — 设置页内的「工作区」页签选择工作区；技能发现走 `skill.list({ cwd })`，不依赖该工作区已有会话。
+2. **工作区覆盖** — 设置页内的「工作区」页签选择工作区；当 dsh 声明 `sidebar.workspaces.entry` slot（当前 dev 已包含）时，工作区三点菜单里也会注册「技能管理」入口。技能发现走 `skill.list({ cwd })`，不依赖该工作区已有会话。
 3. **会话覆盖** — 会话「轨迹」右侧的「技能」页签；支持 Shift 连续多选 / Ctrl 独立多选后批量启用/禁用。
 
 ## 技能识别范围
