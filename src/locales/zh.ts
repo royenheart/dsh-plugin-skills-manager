@@ -2,7 +2,6 @@ import type { SkillManagerKey } from './keys.ts'
 
 /** Simplified-Chinese dictionary for the skills-manager namespace. */
 export const zh: Record<SkillManagerKey, string> = {
-  'nav.workspace-entry': '技能管理',
   'nav.session-tab': '技能',
   'nav.new-session': '技能管理',
   'nav.settings-section': '技能',
@@ -16,6 +15,8 @@ export const zh: Record<SkillManagerKey, string> = {
   'scope.global': '全局',
   'scope.workspace': '工作区',
   'scope.session': '会话',
+  'workspace.placeholder': '选择工作区…',
+  'workspace.empty': '暂无工作区，请先在侧栏添加工作区。',
   'scope.inherit': '继承',
 
   'action.enable': '启用',
@@ -50,9 +51,8 @@ export const zh: Record<SkillManagerKey, string> = {
   'hint.overrides': '覆盖{scope}设置',
   'hint.default-enabled': '默认启用',
 
-  'compat.settings': 'deepseek-harness 未应用 settings Web 暴露补丁（patches/0002），技能覆盖设置无法保存。',
-  'compat.source': 'deepseek-harness 未应用 skill.list source 补丁（patches/0002），已降级为不过滤来源、列出当前全部技能。',
-  'compat.cwd': 'deepseek-harness 未应用 skill.list cwd 补丁（patches/0002），工作区技能发现已降级：尝试复用该工作区的会话，否则只能按名称手动添加。',
-  'compat.deny': 'deepseek-harness 未应用跨层禁用补丁（patches/0002），被禁用的技能可能仍对模型可见。',
-  'compat.workspace-entry': 'deepseek-harness 未应用工作区菜单 slot 补丁（patches/0001），工作区技能管理入口不可用，可改用会话或全局面板。',
+  'compat.settings': '当前 deepseek-harness 未提供 skills-manager 设置命名空间，技能覆盖无法保存；请确认 skills-manager 宿主插件已安装，且部署挂载了 settings 提供方。',
+  'compat.source': '当前 deepseek-harness 未实现「技能清单返回来源标签」路径，面板无法区分全局与工作区技能，已降级为列出当前全部技能；请应用本插件 patches/ 目录中对应的 deepseek-harness 补丁后重新加载。',
+  'compat.cwd': '当前 deepseek-harness 未实现「按工作区目录列出技能」路径，工作区技能发现已降级；请应用本插件 patches/ 目录中对应的 deepseek-harness 补丁后重新加载。',
+  'compat.deny': '当前 deepseek-harness 未完整实现「禁用技能在宿主注册表中的强制」路径，被禁用的技能可能仍对模型或用户调用可见；请应用本插件 patches/ 目录中对应的 deepseek-harness 补丁后重新加载。',
 }

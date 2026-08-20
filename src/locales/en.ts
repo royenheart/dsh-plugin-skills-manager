@@ -2,7 +2,6 @@ import type { SkillManagerKey } from './keys.ts'
 
 /** English dictionary for the skills-manager namespace. */
 export const en: Record<SkillManagerKey, string> = {
-  'nav.workspace-entry': 'Manage skills',
   'nav.session-tab': 'Skills',
   'nav.new-session': 'Manage skills',
   'nav.settings-section': 'Skills',
@@ -16,6 +15,8 @@ export const en: Record<SkillManagerKey, string> = {
   'scope.global': 'Global',
   'scope.workspace': 'Workspace',
   'scope.session': 'Session',
+  'workspace.placeholder': 'Select a workspace…',
+  'workspace.empty': 'No workspaces yet. Add one from the sidebar first.',
   'scope.inherit': 'Inherit',
 
   'action.enable': 'Enable',
@@ -50,9 +51,8 @@ export const en: Record<SkillManagerKey, string> = {
   'hint.overrides': 'Overrides {scope}',
   'hint.default-enabled': 'Enabled by default',
 
-  'compat.settings': 'deepseek-harness lacks the Web settings exposure patch (patches/0002); skill overrides cannot be saved.',
-  'compat.source': 'deepseek-harness lacks the skill.list source patch (patches/0002); source filtering is disabled and all discovered skills are listed.',
-  'compat.cwd': 'deepseek-harness lacks the skill.list cwd patch (patches/0002); workspace discovery is degraded: sessions under this workspace are tried, otherwise skills can only be added by name.',
-  'compat.deny': 'deepseek-harness lacks the cross-layer deny patch (patches/0002); disabled skills may still be visible to the model.',
-  'compat.workspace-entry': 'deepseek-harness lacks the workspace menu slot patch (patches/0001); the workspace entry is unavailable, use the session or global panel instead.',
+  'compat.settings': 'This deepseek-harness build does not serve the skills-manager settings namespace, so skill overrides cannot be saved; make sure the skills-manager host plugin is installed and the deployment mounts a settings provider.',
+  'compat.source': 'This deepseek-harness build does not implement the skill.list source label path, so global and workspace skills cannot be distinguished; all discovered skills are listed instead. Apply the matching deepseek-harness patch from this plugin\'s patches/ directory and reload.',
+  'compat.cwd': 'This deepseek-harness build does not implement the workspace-directory skill listing path, so workspace discovery is degraded. Apply the matching deepseek-harness patch from this plugin\'s patches/ directory and reload.',
+  'compat.deny': 'This deepseek-harness build does not fully implement the disabled-skill enforcement path in the host skill registry, so disabled skills may remain visible to the model or user invocation. Apply the matching deepseek-harness patch from this plugin\'s patches/ directory and reload.',
 }

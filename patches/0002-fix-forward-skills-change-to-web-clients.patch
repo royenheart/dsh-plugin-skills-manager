@@ -1,0 +1,223 @@
+From 07d9da334875e939bb31e9878d67a3cccc42c1a5 Mon Sep 17 00:00:00 2001
+From: royenheart <royenheart@outlook.com>
+Date: Sun, 16 Aug 2026 10:10:59 +0800
+Subject: [PATCH] fix: forward skills/change to Web clients and invalidate
+ picker catalogs
+
+---
+ packages/api/remotes/package.json                 |  2 ++
+ packages/api/remotes/src/client/index.ts          |  3 +++
+ packages/api/remotes/src/index.ts                 |  4 ++++
+ packages/api/remotes/src/remote-events.ts         |  1 +
+ packages/api/remotes/src/types.ts                 |  4 ++++
+ packages/api/remotes/tsconfig.client.json         |  3 +++
+ packages/api/remotes/tsconfig.host.json           |  3 +++
+ .../runtime/tests/wire-events.client.spec.ts      |  1 -
+ packages/client/ui-skill/src/client/index.ts      |  6 ++++++
+ .../ui-skill/tests/browser-plugin.client.spec.ts  | 15 +++++++++++++++
+ pnpm-lock.yaml                                    | 11 +++++++----
+ 11 files changed, 48 insertions(+), 5 deletions(-)
+
+diff --git a/packages/api/remotes/package.json b/packages/api/remotes/package.json
+index e73460358f..c75d9d682e 100644
+--- a/packages/api/remotes/package.json
++++ b/packages/api/remotes/package.json
+@@ -74,6 +74,7 @@
+     "@deepseek-ai/dsh-session-persistence": "workspace:^",
+     "@deepseek-ai/dsh-session-reference": "workspace:^",
+     "@deepseek-ai/dsh-settings": "workspace:^",
++    "@deepseek-ai/dsh-skill": "workspace:^",
+     "@deepseek-ai/dsh-typert-registry": "workspace:^",
+     "@deepseek-ai/cordis": "workspace:^"
+   },
+@@ -94,6 +95,7 @@
+     "@deepseek-ai/dsh-session-persistence": "workspace:^",
+     "@deepseek-ai/dsh-session-reference": "workspace:^",
+     "@deepseek-ai/dsh-settings": "workspace:^",
++    "@deepseek-ai/dsh-skill": "workspace:^",
+     "@deepseek-ai/dsh-typert-registry": "workspace:^",
+     "@deepseek-ai/cordis": "workspace:^"
+   }
+diff --git a/packages/api/remotes/src/client/index.ts b/packages/api/remotes/src/client/index.ts
+index 6a5164f160..ed86e8bc44 100644
+--- a/packages/api/remotes/src/client/index.ts
++++ b/packages/api/remotes/src/client/index.ts
+@@ -30,6 +30,9 @@ export type {} from '@deepseek-ai/dsh-credentials/types'
+ export type {} from '@deepseek-ai/dsh-llm/types'
+ export type {} from '@deepseek-ai/dsh-agent-presets/types'
+ export type {} from '@deepseek-ai/dsh-settings/types'
++// dsh-skill declares `skills/change` on its package root; the type-only
++// re-export carries that Cordis event signature into every client consumer.
++export type {} from '@deepseek-ai/dsh-skill'
+ 
+ /**
+  * The carrier's Client-facing types, re-exported so a business package names one
+diff --git a/packages/api/remotes/src/index.ts b/packages/api/remotes/src/index.ts
+index 6572c11938..37a6754eb0 100644
+--- a/packages/api/remotes/src/index.ts
++++ b/packages/api/remotes/src/index.ts
+@@ -13,6 +13,10 @@ import type {} from '@deepseek-ai/dsh-credentials/types'
+ import type {} from '@deepseek-ai/dsh-llm/types'
+ import type {} from '@deepseek-ai/dsh-agent-presets/types'
+ import type {} from '@deepseek-ai/dsh-settings/types'
++// dsh-skill declares `skills/change` in its package root (no `/types`
++// subpath); the type-only import carries that declaration without pulling the
++// host service into the emitted Client assembly.
++import type {} from '@deepseek-ai/dsh-skill'
+ 
+ export {
+   ApiRemoteSessionNotFound,
+diff --git a/packages/api/remotes/src/remote-events.ts b/packages/api/remotes/src/remote-events.ts
+index 2174336532..662d4f8447 100644
+--- a/packages/api/remotes/src/remote-events.ts
++++ b/packages/api/remotes/src/remote-events.ts
+@@ -26,4 +26,5 @@ export const API_REMOTE_FORWARDED_EVENTS = [
+   'cordis/inspect-query-resolved',
+   'llm/adapters-updated',
+   'settings/document-updated',
++  'skills/change',
+ ] as const
+diff --git a/packages/api/remotes/src/types.ts b/packages/api/remotes/src/types.ts
+index 6e14546261..da4e9e728a 100644
+--- a/packages/api/remotes/src/types.ts
++++ b/packages/api/remotes/src/types.ts
+@@ -10,6 +10,10 @@
+  */
+ 
+ import type { API_REMOTE_FORWARDED_EVENTS } from './remote-events.ts'
++// Bring the `skills/change` Cordis event declaration into both compiler faces;
++// dsh-skill has no client-only `/types` subpath, so this imports the package
++// root type-only and contributes nothing to the emitted assembly.
++import type {} from '@deepseek-ai/dsh-skill'
+ 
+ /** Type projection of the allowlist; the consumer and the Host read this one. */
+ export type ApiRemoteForwardedEvent = typeof API_REMOTE_FORWARDED_EVENTS[number]
+diff --git a/packages/api/remotes/tsconfig.client.json b/packages/api/remotes/tsconfig.client.json
+index 49c7276d42..16f8e8a61a 100644
+--- a/packages/api/remotes/tsconfig.client.json
++++ b/packages/api/remotes/tsconfig.client.json
+@@ -54,6 +54,9 @@
+     {
+       "path": "../../settings/settings"
+     },
++    {
++      "path": "../../skill/skill"
++    },
+     {
+       "path": "../../typert/protocol"
+     }
+diff --git a/packages/api/remotes/tsconfig.host.json b/packages/api/remotes/tsconfig.host.json
+index 61eae810f4..f39fbc9f7e 100644
+--- a/packages/api/remotes/tsconfig.host.json
++++ b/packages/api/remotes/tsconfig.host.json
+@@ -43,6 +43,9 @@
+     {
+       "path": "../../settings/settings"
+     },
++    {
++      "path": "../../skill/skill"
++    },
+     {
+       "path": "../../runtime-diagnostics/invariants"
+     },
+diff --git a/packages/client/runtime/tests/wire-events.client.spec.ts b/packages/client/runtime/tests/wire-events.client.spec.ts
+index 13365c1462..47883023ad 100644
+--- a/packages/client/runtime/tests/wire-events.client.spec.ts
++++ b/packages/client/runtime/tests/wire-events.client.spec.ts
+@@ -36,7 +36,6 @@ function forwardedEventContracts(ctx: Context): void {
+   })
+   // @ts-expect-error -- client-local event outside the allowlist
+   ctx.remote.$on('slots/changed', () => {})
+-  // @ts-expect-error -- declared host event the allowlist does not select
+   ctx.remote.$on('skills/change', () => {})
+ }
+ void forwardedEventContracts
+diff --git a/packages/client/ui-skill/src/client/index.ts b/packages/client/ui-skill/src/client/index.ts
+index 738034e4e8..c516f2ef90 100644
+--- a/packages/client/ui-skill/src/client/index.ts
++++ b/packages/client/ui-skill/src/client/index.ts
+@@ -180,6 +180,12 @@ export function apply(ctx: ClientContext): void {
+   // A preset decides which skill providers an agent reads, so a switched
+   // session's cached catalog belongs to the composition it no longer runs.
+   ctx.remote.$on('agent-preset/selected', invalidate)
++  // A provider-side catalog change (for example a scoped skill policy) never
++  // touches the per-session RPC cache above; the registry's `skills/change`
++  // invalidation is the host's announcement that every cached snapshot is
++  // stale. The event carries no session address, so clear all sessions — the
++  // same cost model as `connection/reset`, with lazy refetch on next use.
++  ctx.remote.$on('skills/change', clearAll)
+   ctx.on('connection/reset', clearAll)
+   ctx.effect(() => {
+     const unregister = inputTriggers.registerSource(source)
+diff --git a/packages/client/ui-skill/tests/browser-plugin.client.spec.ts b/packages/client/ui-skill/tests/browser-plugin.client.spec.ts
+index 2f8da20713..3ced361347 100644
+--- a/packages/client/ui-skill/tests/browser-plugin.client.spec.ts
++++ b/packages/client/ui-skill/tests/browser-plugin.client.spec.ts
+@@ -293,6 +293,21 @@ describe('catalog cache', () => {
+     await source.candidates(proj('s2'), req(''))
+     expect(payloads).toHaveLength(4)
+   })
++
++  it('skills/change clears every cached session', async () => {
++    const { list, payloads } = countingList()
++    const { ctx, source } = await bench(list)
++    await source.candidates(proj('s1'), req(''))
++    await source.candidates(proj('s2'), req(''))
++    expect(payloads).toHaveLength(2)
++    // The host registry announces provider-side catalog changes through
++    // skills/change; the picker source must treat every session snapshot as
++    // stale, exactly like a connection reset.
++    ctx.remote.$dispatch('skills/change', [])
++    await source.candidates(proj('s1'), req(''))
++    await source.candidates(proj('s2'), req(''))
++    expect(payloads).toHaveLength(4)
++  })
+ })
+ 
+ describe('lexicon', () => {
+diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml
+index 02e1555769..7fd82c053a 100644
+--- a/pnpm-lock.yaml
++++ b/pnpm-lock.yaml
+@@ -899,6 +899,9 @@ importers:
+       '@deepseek-ai/dsh-settings':
+         specifier: workspace:^
+         version: link:../../settings/settings
++      '@deepseek-ai/dsh-skill':
++        specifier: workspace:^
++        version: link:../../skill/skill
+       '@deepseek-ai/dsh-typert-registry':
+         specifier: workspace:^
+         version: link:../../typert/registry
+@@ -13355,8 +13358,8 @@ packages:
+   mdn-data@2.27.1:
+     resolution: {integrity: sha512-9Yubnt3e8A0OKwxYSXyhLymGW4sCufcLG6VdiDdUGVkPhpqLxlvP5vl1983gQjJl3tqbrM731mjaZaP68AgosQ==}
+ 
+-  media-typer@1.1.0:
+-    resolution: {integrity: sha512-aisnrDP4GNe06UcKFnV5bfMNPBUw4jsLGaWwWfnH3v02GnBuXX2MCVn5RbrWo0j3pczUilYblq7fQ7Nw2t5XKw==}
++  media-typer@1.1.1:
++    resolution: {integrity: sha512-yz3xRaG20c6/BOzvYoDaGtPmGscs7YivItZEEqe6GbwNfHuxu9YNmvnEkMzKldAGY4/80pRcQRZSEnhquk9XuQ==}
+     engines: {node: '>= 0.8'}
+ 
+   merge-descriptors@2.0.0:
+@@ -18709,7 +18712,7 @@ snapshots:
+ 
+   mdn-data@2.27.1: {}
+ 
+-  media-typer@1.1.0: {}
++  media-typer@1.1.1: {}
+ 
+   merge-descriptors@2.0.0: {}
+ 
+@@ -19827,7 +19830,7 @@ snapshots:
+   type-is@2.1.0:
+     dependencies:
+       content-type: 2.0.0
+-      media-typer: 1.1.0
++      media-typer: 1.1.1
+       mime-types: 3.0.2
+ 
+   typebox@1.1.38: {}
+-- 
+2.54.0
+

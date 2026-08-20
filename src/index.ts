@@ -92,16 +92,14 @@ export class SkillManagerService extends Service {
       workspaces: Schema.dict(Schema.dict(Schema.boolean())),
       sessions: Schema.dict(Schema.dict(Schema.boolean())),
     })
-    // `expose: 'web'` is the owner-declared opt-in from the patches/0002 dsh
-    // patch: without it apiproxy refuses every browser settings.* call for this
-    // namespace with `settings-not-exposed`. Cast the options object so the
-    // plugin still typechecks against the published rc.6 typings before the
-    // patch is applied; at runtime the patched dsh honours the field.
-    const registerOptions = { applies: 'live', expose: 'web' } as const
+    // dsh rc.8+ serves every registered settings namespace to the Web
+    // settings plane; no opt-in or dsh patch is needed. Keep the options
+    // plain so the plugin typechecks against the published typings.
+    const registerOptions = { applies: 'live' } as const
     this.settingsScope = this.ctx.settings.register(
       settingsNamespace(SETTINGS_NAMESPACE),
       schema,
-      registerOptions as never,
+      registerOptions,
     )
 
     this.syncFromSettings()
@@ -259,12 +257,17 @@ export class SkillManagerService extends Service {
 
 /**
  * Read the viewing session id out of a provider lookup's borrowed options.
- * The registry forwards `scope` to providers at runtime; for an agent the scope
- * key is the Agent itself, whose `id` is the SessionId. Non-agent views (no
- * scope, or a scope without an id) resolve to undefined → workspace/global only.
+ * Patched dsh (patches/0003) forwards the addressed session as an
+ * informational `sessionId` field, which is authoritative for cold-session
+ * listings where `scope` is only the preset's standing key. Live-agent
+ * lookups still fall back to `scope.id`: for an agent the scope key is the
+ * Agent itself, whose `id` is the SessionId. Non-agent views without either
+ * resolve to undefined → workspace/global only.
  */
-function sessionIdOf(options: unknown): string | undefined {
-  const scope = (options as { scope?: unknown }).scope as { id?: unknown } | undefined
+export function sessionIdOf(options: unknown): string | undefined {
+  const sessionId = (options as { sessionId?: unknown } | undefined)?.sessionId
+  if (typeof sessionId === 'string' && sessionId !== '') return sessionId
+  const scope = (options as { scope?: unknown } | undefined)?.scope as { id?: unknown } | undefined
   return typeof scope?.id === 'string' ? scope.id : undefined
 }
 

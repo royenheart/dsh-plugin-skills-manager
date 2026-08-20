@@ -3,3 +3,4 @@ lib/
 *.tsbuildinfo
 __pycache__/
 *.pyc
+tmp

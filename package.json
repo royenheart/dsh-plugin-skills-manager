@@ -1,5 +1,5 @@
 {
-  "name": "@maintainall/dsh-plugin-skills-manager",
+  "name": "@royenheart/dsh-plugin-skills-manager",
   "description": "dsh plugin: manage skill enable/disable across global/workspace/session scopes",
   "version": "0.1.0",
   "license": "MIT",

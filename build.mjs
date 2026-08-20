@@ -5,7 +5,7 @@
 
 import { build } from 'tsdown'
 
-const ID = '@maintainall/dsh-plugin-skills-manager'
+const ID = '@royenheart/dsh-plugin-skills-manager'
 
 // 1. host 半边: dsh loader 用 import() 加载, 保持 ESM
 await build({

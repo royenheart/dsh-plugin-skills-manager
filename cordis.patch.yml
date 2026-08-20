@@ -1,7 +1,7 @@
-# Bundle patch for @maintainall/dsh-plugin-skills-manager.
+# Bundle patch for @royenheart/dsh-plugin-skills-manager.
 # The package's own host row. `dsh plugin add` reconciles this package into
-# `dsh.profile.bundles`, so no maintainall.yml / cordis:include entry is needed.
+# `dsh.profile.bundles`, so no manual bundle/cordis include entry is needed.
 - insert:
     - id: skills-manager
-      name: '@maintainall/dsh-plugin-skills-manager'
+      name: '@royenheart/dsh-plugin-skills-manager'
       config: {}

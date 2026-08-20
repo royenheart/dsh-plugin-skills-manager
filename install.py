@@ -1,22 +1,20 @@
 #!/usr/bin/env python3
-"""Install/uninstall @maintainall/dsh-plugin-skills-manager into a dsh profile.
+"""Install/uninstall @royenheart/dsh-plugin-skills-manager into a dsh profile.
 
-The plugin is a dsh profile bundle (`dsh.bundle.patch`), so `dsh plugin add`
-reconciles it into `dsh.profile.bundles` automatically — no maintainall.yml
-or cordis:include entry is maintained.
+The plugin is a dsh profile bundle (`dsh.bundle.patch`), and this script now
+installs it the same way the other local dsh plugins do: it symlinks the
+checkout into the profile's node_modules, then records the dependency and the
+bundle entry directly in the profile `package.json`. No `dsh plugin add` and
+no remote spec are involved — this is a local-checkout install only.
 
-Install order:
-  1. default: `dsh plugin add <package repository url>` (git-hosted install;
-     the package `prepare` script builds lib/ on install, subject to pnpm's
-     `allowBuilds` setting in the profile's pnpm-workspace.yaml);
-  2. fallback: build a local checkout and `dsh plugin add file:<dir>`
-     (copies the package into the profile, so the checkout can live in /tmp
-     and be deleted afterwards).
+Every `install` rebuilds the plugin's own host/client bundles first:
+`npm install` is run only when the local toolchain is missing (no
+`node_modules/.bin/tsdown`), then `npm run build` always runs. A missing npm
+is reported as an error instead of continuing.
 
 Usage:
-  python3 install.py install [--spec <pnpm-spec>] [--local-dir <dir>]
-                             [--profile web] [--skip-build] [--dry-run]
-  python3 install.py uninstall [--profile web] [--dry-run]
+    python3 install.py install [--profile web] [--home ~/.dsh]
+    python3 install.py uninstall [--profile web] [--home ~/.dsh]
 
 Environment: DSH_PROFILE (default web), DSH_HOME (default ~/.dsh).
 """
@@ -29,128 +27,232 @@ import os
 import shutil
 import subprocess
 import sys
-import textwrap
 from pathlib import Path
-from typing import NoReturn
 
-PLUGIN_DIR = Path(__file__).resolve().parent
-PACKAGE_JSON = PLUGIN_DIR / 'package.json'
+PACKAGE = "@royenheart/dsh-plugin-skills-manager"
 
-PATCH_NOTICE = textwrap.dedent(
-    '''\
-    NOTE: this plugin requires the two deepseek-harness patches in
-    {patches} to be applied before the dsh host/client are built:
-      0001 -> sidebar.workspaces.entry (discussion #1413)
-      0002 -> skill.list source/cwd + web settings opt-in + deny-wins (discussion #1427)
-    See README.md for the exact `git am` steps.
-    '''
-)
+# The local build produces exactly these two artifacts.
+BUILD_ARTIFACTS = ("lib/index.js", "lib/client.js")
 
 
-def log(message: str) -> None:
-    print(f'==> {message}')
+def repo_root() -> Path:
+    return Path(__file__).resolve().parent
 
 
-def fail(message: str) -> NoReturn:
-    print(f'error: {message}', file=sys.stderr)
-    raise SystemExit(1)
+def profile_dir(home: str, profile: str) -> Path:
+    return Path(home).expanduser() / "profiles" / profile
 
 
-def package_name(package_json: Path | None = None) -> str:
-    path = package_json or PACKAGE_JSON
-    if not path.is_file():
-        fail(f'{path} not found')
-    data = json.loads(path.read_text(encoding='utf-8'))
-    name = data.get('name')
-    if not isinstance(name, str) or not name:
-        fail(f'{path} has no valid "name"')
-    return name
+def node_modules_pkg(profile: Path) -> Path:
+    return profile / "node_modules" / PACKAGE
 
 
-def repository_url(package_json: Path | None = None) -> str | None:
-    path = package_json or PACKAGE_JSON
-    if not path.is_file():
-        return None
-    data = json.loads(path.read_text(encoding='utf-8'))
-    repository = data.get('repository')
-    if isinstance(repository, str):
-        return repository
-    if isinstance(repository, dict) and isinstance(repository.get('url'), str):
-        return repository['url']
-    return None
+def read_json(path: Path) -> dict:
+    with open(path, "r", encoding="utf-8") as f:
+        return json.load(f)
 
 
-def dsh_command() -> list[str]:
-    if shutil.which('dsh') is not None:
-        return ['dsh']
-    if shutil.which('npx') is not None:
-        return ['npx', '@deepseek-ai/dsh']
-    fail('neither `dsh` nor `npx` found on PATH')
+def write_json(path: Path, data: dict) -> None:
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+        f.write("\n")
 
 
-def run(command: list[str], *, dry_run: bool, cwd: Path | None = None) -> None:
-    print(f'$ {" ".join(command)}')
-    if dry_run:
-        return
-    completed = subprocess.run(command, cwd=cwd)
-    if completed.returncode != 0:
-        fail(f'command failed ({completed.returncode}): {" ".join(command)}')
+def ensure_profile(profile: Path) -> None:
+    manifest = profile / "package.json"
+    if not manifest.exists():
+        raise SystemExit(
+            "profile manifest not found: " + str(manifest)
+            + " - initialize the profile first (dsh plugin add)"
+        )
 
 
-def build(local_dir: Path, args: argparse.Namespace) -> None:
-    if args.skip_build:
-        log(f'skip build (--skip-build) in {local_dir}')
-        return
-    log(f'build {local_dir.name}')
-    run(['npm', 'install', '--no-audit', '--no-fund'], dry_run=args.dry_run, cwd=local_dir)
-    run(['npm', 'run', 'build'], dry_run=args.dry_run, cwd=local_dir)
+def print_patch_notice() -> None:
+    """Remind that dsh itself must be built from the patched source first."""
+    patches = sorted(repo_root().glob("patches/*.patch"))
+    lines = [
+        "NOTE: this plugin requires the deepseek-harness patches in "
+        f"{repo_root() / 'patches'} to be applied before the dsh host/client "
+        "are built:",
+    ]
+    lines.extend(f"  {patch.name}" for patch in patches)
+    lines.append("See README.md for the exact `git am` steps.")
+    print("\n".join(lines), flush=True)
 
 
-def resolve_install_spec(args: argparse.Namespace) -> tuple[list[str], Path | None]:
-    """Resolve the pnpm spec `dsh plugin add` should receive."""
-    if args.spec:
-        return [args.spec], None
-    if args.local_dir:
-        local_dir = Path(args.local_dir).expanduser().resolve()
-        build(local_dir, args)
-        # `file:` copies into the profile node_modules: the checkout is not
-        # referenced afterwards, so a /tmp checkout can be deleted.
-        return [f'file:{local_dir}', '--ignore-scripts'], local_dir
-    remote = repository_url()
-    if remote is None:
-        fail('no --spec / --local-dir given and package.json has no repository URL')
-    return [remote], None
+def ensure_built(root: Path) -> None:
+    """Build the repository's own host/client bundles before installing.
+
+    `lib/` is generated locally and never versioned, so `install.py` always
+    runs the package's own build instead of trusting whatever files happen to
+    exist. `npm install` provisions the dev toolchain only when it is missing.
+    """
+    npm = shutil.which("npm")
+    if npm is None:
+        raise SystemExit(
+            "npm is not on PATH - install Node.js/npm, then run "
+            "`npm install && npm run build` inside " + str(root)
+        )
+    try:
+        if not (root / "node_modules" / ".bin" / "tsdown").exists():
+            print("installing the repository's own toolchain (npm install)...")
+            subprocess.run([npm, "install"], cwd=root, check=True)
+        print("building host/client bundles (npm run build)...")
+        subprocess.run([npm, "run", "build"], cwd=root, check=True)
+    except subprocess.CalledProcessError as error:
+        raise SystemExit(
+            "build failed (npm exit " + str(error.returncode) + ") - "
+            "run `npm install` and `npm run build` inside " + str(root)
+            + " to see the diagnostics"
+        ) from error
+    missing = [str(root / rel) for rel in BUILD_ARTIFACTS if not (root / rel).exists()]
+    if missing:
+        raise SystemExit(
+            "build finished but produced no artifacts: " + ", ".join(missing)
+        )
 
 
-def install_plugin(args: argparse.Namespace) -> None:
-    print(PATCH_NOTICE.format(patches=PLUGIN_DIR / 'patches'))
-    spec, _local_dir = resolve_install_spec(args)
-    log(f'add {package_name()} into profile {args.profile}')
-    run([*dsh_command(), 'plugin', '--profile', args.profile, 'add', *spec], dry_run=args.dry_run)
-    log(f'done; restart dsh {args.profile} to load {package_name()}')
+def ensure_link(link: Path, target: Path) -> None:
+    """Create/replace a symlink to `target`.
+
+    An existing symlink to the same target is kept. A previous copied install
+    (a real directory containing THIS package's `package.json`) is removed;
+    anything else is left untouched and the install fails rather than clobbering
+    an unknown path.
+    """
+    link.parent.mkdir(parents=True, exist_ok=True)
+    if link.is_symlink():
+        try:
+            current = Path(os.readlink(link)).resolve()
+        except OSError:
+            current = None
+        if current == target.resolve():
+            print("already linked:", link, "->", target)
+            return
+        print("replacing old symlink:", link)
+        link.unlink()
+    elif link.exists():
+        pkg_json = link / "package.json"
+        owned = False
+        if pkg_json.exists():
+            try:
+                owned = read_json(pkg_json).get("name") == PACKAGE
+            except (OSError, json.JSONDecodeError):
+                owned = False
+        if not owned:
+            raise SystemExit("refusing to overwrite existing path: " + str(link))
+        print("replacing previous copied install:", link)
+        if link.is_dir():
+            shutil.rmtree(link)
+        else:
+            link.unlink()
+    link.symlink_to(target, target_is_directory=True)
+    print("linked:", link, "->", target)
 
 
-def uninstall_plugin(args: argparse.Namespace) -> None:
-    name = package_name()
-    log(f'remove {name} from profile {args.profile}')
-    run([*dsh_command(), 'plugin', '--profile', args.profile, 'remove', name], dry_run=args.dry_run)
-    log('done')
+def install(args: argparse.Namespace) -> None:
+    root = repo_root()
+    profile = profile_dir(args.home, args.profile)
+    ensure_profile(profile)
 
+    print_patch_notice()
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['install', 'uninstall'])
-    parser.add_argument('--spec', metavar='SPEC', help='pnpm spec for dsh plugin add (git url, npm name, link:/file: path)')
-    parser.add_argument('--local-dir', metavar='DIR', help='build DIR then add file:<DIR>')
-    parser.add_argument('--profile', default=os.environ.get('DSH_PROFILE', 'web'))
-    parser.add_argument('--skip-build', action='store_true')
-    parser.add_argument('--dry-run', action='store_true')
-    args = parser.parse_args()
-    if args.action == 'install':
-        install_plugin(args)
+    # 0. Always rebuild so the profile picks up the current checkout.
+    ensure_built(root)
+
+    # 1. Symlink the checkout into the profile node_modules (idempotent).
+    ensure_link(node_modules_pkg(profile), root)
+
+    # 2. Add/refresh the dependency + bundle entry in the profile manifest.
+    manifest_path = profile / "package.json"
+    data = read_json(manifest_path)
+    deps = data.setdefault("dependencies", {})
+    dep_spec = "link:" + str(root)
+    if deps.get(PACKAGE) != dep_spec:
+        deps[PACKAGE] = dep_spec
+        print("updated dependency:", PACKAGE, "->", dep_spec)
     else:
-        uninstall_plugin(args)
+        print("dependency already present:", PACKAGE)
+
+    dsh = data.setdefault("dsh", {})
+    prof = dsh.setdefault("profile", {})
+    bundles = prof.setdefault("bundles", [])
+    if PACKAGE not in bundles:
+        bundles.append(PACKAGE)
+        print("added bundle:", PACKAGE)
+    else:
+        print("bundle already present:", PACKAGE)
+
+    write_json(manifest_path, data)
+    print("installed into profile", repr(args.profile), "at", profile)
 
 
-if __name__ == '__main__':
-    main()
+def uninstall(args: argparse.Namespace) -> None:
+    root = repo_root()
+    profile = profile_dir(args.home, args.profile)
+
+    link = node_modules_pkg(profile)
+    if link.is_symlink():
+        link.unlink()
+        print("removed link:", link)
+    elif link.exists():
+        pkg_json = link / "package.json"
+        owned = False
+        if pkg_json.exists():
+            try:
+                owned = read_json(pkg_json).get("name") == PACKAGE
+            except (OSError, json.JSONDecodeError):
+                owned = False
+        if owned:
+            if link.is_dir():
+                shutil.rmtree(link)
+            else:
+                link.unlink()
+            print("removed previous install:", link)
+        else:
+            print("skipping non-symlink path (not owned by this installer):", link)
+    else:
+        print("no link present:", link)
+
+    manifest_path = profile / "package.json"
+    if manifest_path.exists():
+        data = read_json(manifest_path)
+        deps = data.get("dependencies", {})
+        if PACKAGE in deps:
+            del deps[PACKAGE]
+            print("removed dependency:", PACKAGE)
+        bundles = data.get("dsh", {}).get("profile", {}).get("bundles", [])
+        if PACKAGE in bundles:
+            bundles.remove(PACKAGE)
+            print("removed bundle:", PACKAGE)
+        write_json(manifest_path, data)
+
+    print("uninstalled from profile", repr(args.profile), "at", profile)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Install/uninstall the skills-manager dsh plugin locally"
+    )
+    parser.add_argument("command", choices=["install", "uninstall"])
+    parser.add_argument(
+        "--profile",
+        default=os.environ.get("DSH_PROFILE", "web"),
+        help="dsh profile name (default: $DSH_PROFILE or web)",
+    )
+    parser.add_argument(
+        "--home",
+        default=os.environ.get("DSH_HOME", "~/.dsh"),
+        help="dsh home (default: $DSH_HOME or ~/.dsh)",
+    )
+    args = parser.parse_args()
+
+    if args.command == "install":
+        install(args)
+    else:
+        uninstall(args)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

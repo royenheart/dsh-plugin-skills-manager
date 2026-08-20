@@ -7,7 +7,6 @@
 
 export const SKILL_MANAGER_KEYS = [
   // navigation / labels
-  'nav.workspace-entry',
   'nav.session-tab',
   'nav.new-session',
   'nav.settings-section',
@@ -23,6 +22,8 @@ export const SKILL_MANAGER_KEYS = [
   'scope.global',
   'scope.workspace',
   'scope.session',
+  'workspace.placeholder',
+  'workspace.empty',
   'scope.inherit',
 
   // actions
@@ -67,7 +68,6 @@ export const SKILL_MANAGER_KEYS = [
   'compat.source',
   'compat.cwd',
   'compat.deny',
-  'compat.workspace-entry',
 ] as const
 
 export type SkillManagerKey = (typeof SKILL_MANAGER_KEYS)[number]

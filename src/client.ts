@@ -7,19 +7,19 @@
  *   - SKILL LIST: `ctx.connection.api.skills.list({ sessionId | cwd })`, the
  *     same read-only catalog the `/`-trigger skill picker uses.
  *
- * The two dsh patches under ../patches are required for the full surface, but
+ * The three dsh patches under ../patches are required for the full surface, but
  * the plugin probes each seam at runtime and degrades per-feature when a patch
- * is absent: workspace entry missing, settings namespace not web-exposed,
- * `skill.list` without source/cwd, and cross-layer deny. Missing capabilities
- * surface through dsh's native transient Toast plus an inline panel banner —
- * neither blocks the rest of the plugin.
+ * is absent: `skill.list` without source/cwd, and cross-layer deny. Missing
+ * capabilities surface through dsh's native transient Toast plus an inline
+ * panel banner — neither blocks the rest of the plugin.
  *
  * Surfaces:
- *   - `settings.section` page for GLOBAL skill settings;
+ *   - `settings.section` page for GLOBAL skill settings and a workspace tab
+ *     (the workspace list comes from `ctx.workspaces`, so no dsh slot);
  *   - `conversation.view` tab ("技能") beside the trajectory tab for
  *     EXISTING sessions;
- *   - `sidebar.workspaces.entry` per-workspace row (declared by the workspace
- *     browser when present — see registerWorkspaceEntry).
+ *   - `conversation.input.right` trigger beside the model selector for a
+ *     (new) session's skill panel.
  */
 
 import * as React from 'react'
@@ -61,9 +61,6 @@ function announceOnce(key: string): boolean {
   return true
 }
 
-/** Set by registerWorkspaceEntry when dsh declares no `sidebar.workspaces.entry` slot. */
-let workspaceEntryMissing = false
-
 /** The settings-scope face this client consumes. */
 interface BoundScope {
   getSnapshot(): { status: string; value?: SkillsManagerSection }
@@ -97,8 +94,22 @@ interface SessionsFace {
   }
 }
 
+/** The workspaces-service face we read the workspace directory list from. */
+interface WorkspacesFace {
+  list: {
+    getSnapshot(): { items?: readonly WorkspaceItem[] }
+    subscribe(fn: () => void): () => void
+  }
+}
+
+interface WorkspaceItem {
+  readonly workspaceId: string
+  readonly path: string
+  readonly title: string
+}
+
 // 声明插件注入的服务 (Cordis guard: 直接访问 ctx.<name> 必须先声明 inject)。
-export const inject = ['locale', 'settingsScope', 'slots', 'connection', 'sessions']
+export const inject = ['locale', 'settingsScope', 'slots', 'connection', 'sessions', 'workspaces']
 
 export function apply(ctx: Context): void {
   ctx.locale.register(NAMESPACE, dictionaries)
@@ -119,15 +130,22 @@ export function apply(ctx: Context): void {
     sessions = undefined
   }
 
+  // The workspace directory list, for the settings-page workspace tab.
+  let workspaces: WorkspacesFace | undefined
+  try {
+    workspaces = ctx.workspaces as unknown as WorkspacesFace
+  } catch {
+    workspaces = undefined
+  }
+
   const slots = ctx.slots
   if (!slots) return
 
   injectStyles()
 
-  registerSettingsSection(slots, t, scope, api, sessions)
+  registerSettingsSection(slots, t, scope, api, sessions, workspaces)
   registerSessionTab(slots, t, scope, api, sessions)
   registerNewSessionControl(slots, t, scope, api, sessions)
-  registerWorkspaceEntry(slots, t, scope, api, sessions)
 }
 
 function SkillPanel(props: {
@@ -152,8 +170,17 @@ function SkillPanel(props: {
   /** Native dsh transient toast owned by this panel (keyed by seq for repeats). */
   const [notice, setNotice] = React.useState<{ seq: number; text: string } | null>(null)
   const noticeSeq = React.useRef(0)
+  /** Settings writes must refetch skill.list: the RPC reflects the host's fresh
+   * enforcement state, while `entries` above is only a local snapshot. */
+  const [listingEpoch, bumpListing] = React.useReducer((n: number) => n + 1, 0)
+  /** True once `entries` reflects the current listing request, so the listing-
+   * derived degradation probes below never judge a stale snapshot. */
+  const [listingFresh, setListingFresh] = React.useState(false)
 
-  React.useEffect(() => scope.subscribe(() => force()), [scope])
+  React.useEffect(() => scope.subscribe(() => {
+    force()
+    bumpListing()
+  }), [scope])
 
   // Follow the current session so the GLOBAL page lists the skills available
   // right now (the skill.list RPC is session-addressed).
@@ -180,9 +207,11 @@ function SkillPanel(props: {
   const discoveryCwd = scopeKind === 'workspace' ? scopeKey : undefined
 
   React.useEffect(() => {
+    setListingFresh(false)
     if (!api?.skills) {
       setEntries([])
       setListingFallback('none')
+      setListingFresh(true)
       return
     }
     const primaryRequest = scopeKind === 'workspace'
@@ -191,14 +220,17 @@ function SkillPanel(props: {
     if (primaryRequest === undefined) {
       setEntries([])
       setListingFallback('none')
+      setListingFresh(true)
       return
     }
     const controller = new AbortController()
     const load = async () => {
       const primary = await api.skills?.list(primaryRequest, controller.signal).catch(() => undefined)
+      if (controller.signal.aborted) return
       if (primary?.result.ok && primary.result.value) {
         setEntries(primary.result.value.skills)
         setListingFallback('none')
+        setListingFresh(true)
         return
       }
       // Fallback for an unpatched host that rejects `{ cwd }`: reuse an
@@ -209,9 +241,11 @@ function SkillPanel(props: {
         for (const [fallbackSessionId, info] of Object.entries(byId)) {
           if (info?.cwd !== discoveryCwd) continue
           const fallback = await api.skills?.list({ sessionId: fallbackSessionId }, controller.signal).catch(() => undefined)
+          if (controller.signal.aborted) return
           if (fallback?.result.ok && fallback.result.value) {
             setEntries(fallback.result.value.skills)
             setListingFallback('session')
+            setListingFresh(true)
             return
           }
         }
@@ -220,10 +254,11 @@ function SkillPanel(props: {
       // carrying an override, and the user can add skills by name.
       setEntries([])
       setListingFallback('manual')
+      setListingFresh(true)
     }
     void load()
     return () => controller.abort()
-  }, [api, scopeKind, discoverySessionId, discoveryCwd, sessions])
+  }, [api, scopeKind, discoverySessionId, discoveryCwd, sessions, listingEpoch])
 
   const snapshot = scope.getSnapshot()
   const section = snapshot.value ?? {}
@@ -245,17 +280,18 @@ function SkillPanel(props: {
   const settingsUnavailable = snapshot.status === 'unavailable'
   // skill.list rows without a source string → the source patch is absent; the
   // fallback below treats every discovered entry as managed.
-  const sourceMissing = entries.length > 0 && entries.some(entry => typeof entry.source !== 'string' || entry.source === '')
+  const sourceMissing = listingFresh && entries.length > 0 && entries.some(entry => typeof entry.source !== 'string' || entry.source === '')
   // A name resolving to disabled should be filtered out of skill.list by the
-  // patched registry; seeing one means the cross-layer deny patch is absent
-  // and a nearer preset layer revived the disabled skill.
-  const denyBroken = entries.some(entry => !resolveSkillState(store, entry.name, view).enabled)
+  // patched registry. Seeing one on a fresh listing means enforcement is not
+  // complete for this view: the cross-layer deny patch (0001) is absent, the
+  // session runs a realm-mounted skill registry, or a cold-session listing
+  // lacks the session identity seam (0003).
+  const denyBroken = listingFresh && entries.some(entry => !resolveSkillState(store, entry.name, view).enabled)
   const degradations: { key: string; text: string }[] = []
   if (settingsUnavailable) degradations.push({ key: 'settings', text: t('compat.settings') })
   if (sourceMissing) degradations.push({ key: 'source', text: t('compat.source') })
   if (scopeKind === 'workspace' && listingFallback !== 'none') degradations.push({ key: 'cwd', text: t('compat.cwd') })
   if (denyBroken) degradations.push({ key: 'deny', text: t('compat.deny') })
-  if (workspaceEntryMissing) degradations.push({ key: 'workspace-entry', text: t('compat.workspace-entry') })
   // Announce each missing capability once per page load through dsh's native
   // transient Toast; the winning panel only, so overlapping panels never stack
   // duplicate toasts. The inline banner below keeps the message visible.
@@ -451,22 +487,78 @@ function SkillPanel(props: {
   )
 }
 
-function registerSettingsSection(slots: Slots, t: Translate, scope: BoundScope, api?: { skills?: SkillsApiFace }, sessions?: SessionsFace): void {
-  slots.register({ name: 'settings.section', id: 'skills-manager', order: 900, label: t('nav.settings-section') }, () =>
-    React.createElement(SkillPanel, { title: t('page.global-title'), scopeKind: 'global', t, scope, api, sessions }),
+function SkillsSettingsSection(props: {
+  t: Translate
+  scope: BoundScope
+  api?: { skills?: SkillsApiFace }
+  sessions?: SessionsFace
+  workspaces?: WorkspacesFace
+}): React.ReactElement {
+  const { t, scope, api, sessions, workspaces } = props
+  const [tab, setTab] = React.useState<'global' | 'workspace'>('global')
+  const [workspacePath, setWorkspacePath] = React.useState<string | undefined>(undefined)
+  const [, force] = React.useReducer((n: number) => n + 1, 0)
+
+  React.useEffect(() => {
+    if (!workspaces) return
+    return workspaces.list.subscribe(() => {
+      force()
+    })
+  }, [workspaces])
+
+  const items = workspaces?.list.getSnapshot().items ?? []
+  const selectedWorkspace = items.find((item) => item.path === workspacePath)
+  const effectiveWorkspacePath = selectedWorkspace !== undefined ? selectedWorkspace.path : workspacePath
+
+  return React.createElement(
+    'div',
+    { className: 'skills-manager-settings' },
+    React.createElement('div', { className: 'skills-manager-tabs' },
+      React.createElement('button', {
+        className: 'skills-manager-btn' + (tab === 'global' ? ' skills-manager-btn--primary' : ''),
+        onClick: () => setTab('global'),
+      }, t('scope.global')),
+      React.createElement('button', {
+        className: 'skills-manager-btn' + (tab === 'workspace' ? ' skills-manager-btn--primary' : ''),
+        onClick: () => setTab('workspace'),
+      }, t('scope.workspace')),
+    ),
+    tab === 'global'
+      ? React.createElement(SkillPanel, { title: t('page.global-title'), scopeKind: 'global', t, scope, api, sessions })
+      : React.createElement(React.Fragment, null,
+          React.createElement('div', { className: 'skills-manager-workspace-bar' },
+            React.createElement('select', {
+              className: 'skills-manager-workspace-select',
+              value: effectiveWorkspacePath ?? '',
+              onChange: (e: { target: { value: string } }) => setWorkspacePath(e.target.value),
+            },
+              React.createElement('option', { value: '' }, t('workspace.placeholder')),
+              items.map((item) => React.createElement('option', { key: item.workspaceId, value: item.path }, item.title)),
+            ),
+          ),
+          effectiveWorkspacePath !== undefined
+            ? React.createElement(SkillPanel, { title: t('page.workspace-title'), scopeKind: 'workspace', scopeKey: effectiveWorkspacePath, t, scope, api, sessions })
+            : React.createElement('p', { className: 'skills-manager-empty' }, t('workspace.empty')),
+        ),
   )
+}
+
+function registerSettingsSection(slots: Slots, t: Translate, scope: BoundScope, api?: { skills?: SkillsApiFace }, sessions?: SessionsFace, workspaces?: WorkspacesFace): void {
+  slots.inject('settings.section', () => slots.register({ name: 'settings.section', id: 'skills-manager', order: 900, label: t('nav.settings-section') }, () =>
+    React.createElement(SkillsSettingsSection, { t, scope, api, sessions, workspaces }),
+  ))
 }
 
 function registerSessionTab(slots: Slots, t: Translate, scope: BoundScope, api?: { skills?: SkillsApiFace }, sessions?: SessionsFace): void {
-  slots.register({ name: 'conversation.view', id: 'skills', order: 200, label: t('nav.session-tab') }, (inject: { sessionId?: string }) =>
+  slots.inject('conversation.view', () => slots.register({ name: 'conversation.view', id: 'skills', order: 200, label: t('nav.session-tab') }, (inject: { sessionId?: string }) =>
     React.createElement(SkillPanel, { title: t('page.session-title'), scopeKind: 'session', sessionId: inject.sessionId, t, scope, api, sessions }),
-  )
+  ))
 }
 
 function registerNewSessionControl(slots: Slots, t: Translate, scope: BoundScope, api?: { skills?: SkillsApiFace }, sessions?: SessionsFace): void {
-  slots.register({ name: 'conversation.input.right', id: 'skills-manager', order: 100 }, (inject: { sessionId?: string }) =>
+  slots.inject('conversation.input.right', () => slots.register({ name: 'conversation.input.right', id: 'skills-manager', order: 100 }, (inject: { sessionId?: string }) =>
     React.createElement(SkillsTrigger, { t, scope, api, sessionId: inject.sessionId, sessions }),
-  )
+  ))
 }
 
 /**
@@ -493,13 +585,9 @@ function SkillsTrigger(props: {
   React.useEffect(() => {
     const check = () => {
       const settingsMissing = scope.getSnapshot().status === 'unavailable'
-      const key = settingsMissing ? 'settings' : 'workspace-entry'
-      const text = settingsMissing ? t('compat.settings') : t('compat.workspace-entry')
-      if (settingsMissing || workspaceEntryMissing) {
-        if (announceOnce(key)) {
-          noticeSeq.current += 1
-          setNotice({ seq: noticeSeq.current, text })
-        }
+      if (settingsMissing && announceOnce('settings')) {
+        noticeSeq.current += 1
+        setNotice({ seq: noticeSeq.current, text: t('compat.settings') })
       }
     }
     check()
@@ -550,31 +638,6 @@ function SkillsTrigger(props: {
         })
       : null,
   )
-}
-
-/**
- * Workspace-level entry: a per-workspace "技能" row rendered by the workspace
- * browser, styled like a session row. This needs a child slot the browser
- * declares (`sidebar.workspaces.entry`); the try/catch keeps the plugin
- * loading when an older workspace browser does not declare it, and the
- * missing capability is reported through the shared compatibility notice.
- */
-function registerWorkspaceEntry(
-  slots: Slots,
-  t: Translate,
-  scope: BoundScope,
-  api?: { skills?: SkillsApiFace },
-  sessions?: SessionsFace,
-): void {
-  try {
-    slots.register({ name: 'sidebar.workspaces.entry', id: 'skills-manager', label: t('nav.workspace-entry'), order: 100 }, (inject: { workspacePath?: string }) =>
-      React.createElement(SkillPanel, { title: t('page.workspace-title'), scopeKind: 'workspace', scopeKey: inject.workspacePath, t, scope, api, sessions }),
-    )
-  } catch {
-    // Slot not declared by the current workspace browser: fall back to the
-    // session/global panels and tell the user once through the native toast.
-    workspaceEntryMissing = true
-  }
 }
 
 /** Inject one scoped stylesheet (idempotent) matching dsh's design tokens. */
@@ -628,6 +691,30 @@ div[role='dialog']:has(.skills-manager-panel) {
 .skills-manager-compat p {
   margin: 2px 0;
   color: var(--dsw-alias-state-warn-primary);
+}
+.skills-manager-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--dsw-alias-border-l2);
+}
+.skills-manager-tabs .skills-manager-btn {
+  height: 22px;
+}
+.skills-manager-workspace-bar {
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--dsw-alias-border-l2);
+}
+.skills-manager-workspace-select {
+  width: 100%;
+  height: 26px;
+  padding: 0 6px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 4px;
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-layer-2);
+  font: var(--dsw-font-xxs-12);
 }
 .skills-manager-search {
   display: flex;
@@ -855,4 +942,5 @@ div[role='dialog']:has(.skills-manager-panel) {
 
 interface Slots {
   register(decl: object, component: (inject: Record<string, unknown>) => React.ReactElement): unknown
+  inject(slot: string, effect: () => unknown): unknown
 }
