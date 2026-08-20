@@ -168,8 +168,9 @@ function SkillPanel(props: {
   const [selection, setSelection] = React.useState<ReadonlySet<string>>(new Set<string>())
   const [anchor, setAnchor] = React.useState<string | null>(null)
   const [query, setQuery] = React.useState('')
-  /** Workspace listing degradation: none | session fallback | manual names only. */
-  const [listingFallback, setListingFallback] = React.useState<'none' | 'session' | 'manual'>('none')
+  /** Workspace listing degradation loaded for `loadedListingKey`:
+   * none | session fallback | manual names only. */
+  const [loadedListingFallback, setLoadedListingFallback] = React.useState<'none' | 'session' | 'manual'>('none')
   /** Native dsh transient toast owned by this panel (keyed by seq for repeats). */
   const [notice, setNotice] = React.useState<{ seq: number; text: string } | null>(null)
   const noticeSeq = React.useRef(0)
@@ -216,11 +217,14 @@ function SkillPanel(props: {
   // in the same render — before the effect below starts the refetch.
   const listingKey = `${scopeKind}:${discoverySessionId ?? ''}:${discoveryCwd ?? ''}:${listingEpoch}`
   const listingFresh = loadedListingKey === listingKey
+  // Same keying for the cwd fallback flag: a stale fallback from a previous
+  // request must not mark the current one as degraded before it settles.
+  const listingFallback = listingFresh ? loadedListingFallback : 'none'
 
   React.useEffect(() => {
     if (!api?.skills) {
       setEntries([])
-      setListingFallback('none')
+      setLoadedListingFallback('none')
       setLoadedListingKey(listingKey)
       return
     }
@@ -229,7 +233,7 @@ function SkillPanel(props: {
       : (discoverySessionId === undefined ? undefined : { sessionId: discoverySessionId })
     if (primaryRequest === undefined) {
       setEntries([])
-      setListingFallback('none')
+      setLoadedListingFallback('none')
       setLoadedListingKey(listingKey)
       return
     }
@@ -239,7 +243,7 @@ function SkillPanel(props: {
       if (controller.signal.aborted) return
       if (primary?.result.ok && primary.result.value) {
         setEntries(primary.result.value.skills)
-        setListingFallback('none')
+        setLoadedListingFallback('none')
         setLoadedListingKey(listingKey)
         return
       }
@@ -254,7 +258,7 @@ function SkillPanel(props: {
           if (controller.signal.aborted) return
           if (fallback?.result.ok && fallback.result.value) {
             setEntries(fallback.result.value.skills)
-            setListingFallback('session')
+            setLoadedListingFallback('session')
             setLoadedListingKey(listingKey)
             return
           }
@@ -263,7 +267,7 @@ function SkillPanel(props: {
       // No listing path works: the panel still shows every name already
       // carrying an override, and the user can add skills by name.
       setEntries([])
-      setListingFallback('manual')
+      setLoadedListingFallback('manual')
       setLoadedListingKey(listingKey)
     }
     void load()
