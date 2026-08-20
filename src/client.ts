@@ -7,7 +7,7 @@
  *   - SKILL LIST: `ctx.connection.api.skills.list({ sessionId | cwd })`, the
  *     same read-only catalog the `/`-trigger skill picker uses.
  *
- * The three dsh patches under ../patches are required for the full surface, but
+ * The four dsh patches under ../patches are required for the full surface, but
  * the plugin probes each seam at runtime and degrades per-feature when a patch
  * is absent: `skill.list` without source/cwd, and cross-layer deny. Missing
  * capabilities surface through dsh's native transient Toast plus an inline
@@ -286,9 +286,9 @@ function SkillPanel(props: {
   const sourceMissing = listingFresh && entries.length > 0 && entries.some(entry => typeof entry.source !== 'string' || entry.source === '')
   // A name resolving to disabled should be filtered out of skill.list by the
   // patched registry. Seeing one on a fresh listing means enforcement is not
-  // complete for this view: the cross-layer deny patch (0001) is absent, the
+  // complete for this view: the cross-layer deny patch (0002) is absent, the
   // session runs a realm-mounted skill registry, or a cold-session listing
-  // lacks the session identity seam (0003).
+  // lacks the session identity seam (0004).
   const denyBroken = listingFresh && entries.some(entry => !resolveSkillState(store, entry.name, view).enabled)
   const degradations: { key: string; text: string }[] = []
   if (settingsUnavailable) degradations.push({ key: 'settings', text: t('compat.settings') })

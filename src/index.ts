@@ -257,7 +257,7 @@ export class SkillManagerService extends Service {
 
 /**
  * Read the viewing session id out of a provider lookup's borrowed options.
- * Patched dsh (patches/0003) forwards the addressed session as an
+ * Patched dsh (patches/0004) forwards the addressed session as an
  * informational `sessionId` field, which is authoritative for cold-session
  * listings where `scope` is only the preset's standing key. Live-agent
  * lookups still fall back to `scope.id`: for an agent the scope key is the
