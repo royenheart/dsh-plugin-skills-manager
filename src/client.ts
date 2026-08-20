@@ -176,9 +176,11 @@ function SkillPanel(props: {
   /** Settings writes must refetch skill.list: the RPC reflects the host's fresh
    * enforcement state, while `entries` above is only a local snapshot. */
   const [listingEpoch, bumpListing] = React.useReducer((n: number) => n + 1, 0)
-  /** True once `entries` reflects the current listing request, so the listing-
-   * derived degradation probes below never judge a stale snapshot. */
-  const [listingFresh, setListingFresh] = React.useState(false)
+  /** The listing key `entries` was loaded for; the derived `listingFresh`
+   * below is true only while that key equals the current request, so a stale
+   * snapshot is un-judgeable in the same render — before the reload effect
+   * has had a chance to run. */
+  const [loadedListingKey, setLoadedListingKey] = React.useState<string | undefined>(undefined)
 
   React.useEffect(() => scope.subscribe(() => {
     force()
@@ -209,12 +211,17 @@ function SkillPanel(props: {
     : undefined
   const discoveryCwd = scopeKind === 'workspace' ? scopeKey : undefined
 
+  // Current request identity. `loadedListingKey` only advances when a load
+  // settles, so any settings/session/scope change makes `listingFresh` false
+  // in the same render — before the effect below starts the refetch.
+  const listingKey = `${scopeKind}:${discoverySessionId ?? ''}:${discoveryCwd ?? ''}:${listingEpoch}`
+  const listingFresh = loadedListingKey === listingKey
+
   React.useEffect(() => {
-    setListingFresh(false)
     if (!api?.skills) {
       setEntries([])
       setListingFallback('none')
-      setListingFresh(true)
+      setLoadedListingKey(listingKey)
       return
     }
     const primaryRequest = scopeKind === 'workspace'
@@ -223,7 +230,7 @@ function SkillPanel(props: {
     if (primaryRequest === undefined) {
       setEntries([])
       setListingFallback('none')
-      setListingFresh(true)
+      setLoadedListingKey(listingKey)
       return
     }
     const controller = new AbortController()
@@ -233,7 +240,7 @@ function SkillPanel(props: {
       if (primary?.result.ok && primary.result.value) {
         setEntries(primary.result.value.skills)
         setListingFallback('none')
-        setListingFresh(true)
+        setLoadedListingKey(listingKey)
         return
       }
       // Fallback for an unpatched host that rejects `{ cwd }`: reuse an
@@ -248,7 +255,7 @@ function SkillPanel(props: {
           if (fallback?.result.ok && fallback.result.value) {
             setEntries(fallback.result.value.skills)
             setListingFallback('session')
-            setListingFresh(true)
+            setLoadedListingKey(listingKey)
             return
           }
         }
@@ -257,7 +264,7 @@ function SkillPanel(props: {
       // carrying an override, and the user can add skills by name.
       setEntries([])
       setListingFallback('manual')
-      setListingFresh(true)
+      setLoadedListingKey(listingKey)
     }
     void load()
     return () => controller.abort()
