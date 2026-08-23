@@ -39,7 +39,7 @@ pnpm run build
 
 补丁内容说明：
 
-- `0001`：`ui-workspace` 新增通用 `sidebar.workspaces.entry` **list slot**（`id/label/order` 语义与 `conversation.view` / `settings.section` 一致），工作区三点菜单渲染插件条目，选中后在通用 `Modal` 里渲染该 slot；label 完全来自插件自己的 locale，dsh 侧没有硬编码文案。
+- `0001`：`ui-workspace` 新增通用 `sidebar.workspaces.entry` **list slot**（`id/label/order/icon` 语义，`icon` 为 list slot 新增的通用可选字段），工作区三点菜单把插件条目排在「重命名」与「删除」之间，并渲染插件提供的 leading icon；选中后在通用 `Modal` 里渲染该 slot；label 完全来自插件自己的 locale，dsh 侧没有硬编码文案。
 - `0002`：`skill.list` 支持 `{ sessionId }` 或 `{ cwd }` 寻址，wire 行新增 `source`；skill registry 把「完全禁用」的候选作为跨层硬阻断，较近层不得复活。
 - `0003`：把宿主既有的 `skills/change` 加入 `API_REMOTE_FORWARDED_EVENTS`，`ui-skill` 订阅后清空全部 session 缓存；禁用/重启用后 `/` picker 无需刷新即可收敛。
 - `0004`：`SkillLookupOptions` 增加 informational `sessionId`（并纳入 registry 缓存键），`apiproxy` 与 `dsh-tool-skill` 透传；冷会话的 `skill.list` 也能按 session 解析覆盖。

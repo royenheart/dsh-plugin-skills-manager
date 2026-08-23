@@ -26,7 +26,7 @@
 
 import * as React from 'react'
 import type { Context } from '@deepseek-ai/cordis'
-import { IconWarningOutline16, Toast } from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconSkillOutline16, IconWarningOutline16, Toast } from '@deepseek-ai/dsh-client-ui-primitives'
 // The `Context.locale` / `Context.slots` / `Context.settingsScope` /
 // `Context.sessions` client-side augmentations live in each package's
 // `./client` types subpath (not the root).
@@ -659,7 +659,10 @@ function SkillsTrigger(props: {
  * overflow menu. The slot (`sidebar.workspaces.entry`) is declared by current
  * dsh dev but not by standard rc.8, so this is best-effort: when the slot is
  * absent we skip registration and the settings-page workspace tab remains the
- * workspace-management surface.
+ * workspace-management surface. The `icon` option rides the patched dsh list
+ * slot (see patches/0001) so the overflow row shows a leading SVG icon like
+ * the built-in Rename/Delete rows; a dsh build that declares the slot but
+ * predates the `icon` option simply ignores the unknown field.
  */
 function registerWorkspaceEntry(
   slots: Slots,
@@ -669,7 +672,13 @@ function registerWorkspaceEntry(
   sessions?: SessionsFace,
 ): void {
   try {
-    slots.register({ name: 'sidebar.workspaces.entry', id: 'skills-manager', label: t('nav.workspace-entry'), order: 100 }, (inject: { workspacePath?: string }) =>
+    slots.register({
+      name: 'sidebar.workspaces.entry',
+      id: 'skills-manager',
+      label: t('nav.workspace-entry'),
+      order: 100,
+      icon: React.createElement(IconSkillOutline16),
+    }, (inject: { workspacePath?: string }) =>
       React.createElement(SkillPanel, { title: t('page.workspace-title'), scopeKind: 'workspace', scopeKey: inject.workspacePath, t, scope, api, sessions }),
     )
   } catch {
