@@ -76,7 +76,7 @@ def print_patch_notice() -> None:
         "are built:",
     ]
     lines.extend(f"  {patch.name}" for patch in patches)
-    lines.append("See README.md for the exact `git am` steps.")
+    lines.append("See README.md for the exact `git apply` steps.")
     print("\n".join(lines), flush=True)
 
 

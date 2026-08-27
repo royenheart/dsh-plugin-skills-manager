@@ -1,21 +1,64 @@
-From bf3168630492e9aaeb0d7043ab488fa7beb55898 Mon Sep 17 00:00:00 2001
-From: royenheart <royenheart@outlook.com>
-Date: Sun, 16 Aug 2026 10:11:01 +0800
-Subject: [PATCH] feat: pass the addressed session id through skill lookups
+diff --git a/.agents/notes/implemented/architecture/2026-08-09-layered-skill-registry.i18n.yaml b/.agents/notes/implemented/architecture/2026-08-09-layered-skill-registry.i18n.yaml
+index b15b42e..8122024 100644
+--- a/.agents/notes/implemented/architecture/2026-08-09-layered-skill-registry.i18n.yaml
++++ b/.agents/notes/implemented/architecture/2026-08-09-layered-skill-registry.i18n.yaml
+@@ -2,5 +2,5 @@
+ # side as of the last confirmed-consistent state. Both languages carry equal authority;
+ # after editing either side, bring the other along and re-record with:
+ #   pnpm run verify-translation-pairing --write .agents/notes/implemented/architecture/2026-08-09-layered-skill-registry.md
+-2026-08-09-layered-skill-registry.md: f9d9b767d576515c08efc98df4ebe45c89e5e696
+-2026-08-09-layered-skill-registry.zh.md: f7c057885b6907ea10c243785cfc306c6b16d07a
++2026-08-09-layered-skill-registry.md: 8939a365be5f6b078aa1107bb3c5f054ea5f2625
++2026-08-09-layered-skill-registry.zh.md: 96d12fc3782087e6eb928b076f2b430ac8e7e0eb
+diff --git a/.agents/notes/implemented/architecture/2026-08-09-layered-skill-registry.md b/.agents/notes/implemented/architecture/2026-08-09-layered-skill-registry.md
+index f9d9b76..8939a36 100644
+--- a/.agents/notes/implemented/architecture/2026-08-09-layered-skill-registry.md
++++ b/.agents/notes/implemented/architecture/2026-08-09-layered-skill-registry.md
+@@ -16,7 +16,7 @@ The tools registry never had this problem: it is one host singleton layered per
 
----
- packages/host/apiproxy/src/api-proxy.ts       | 10 ++++++-
- .../tests/api-proxy-agent-preset.spec.ts      |  8 +++---
- packages/skill/skill/src/index.ts             | 20 +++++++++++---
- packages/skill/skill/tests/skill.spec.ts      | 27 +++++++++++++++++++
- packages/skill/tool-skill/src/index.ts        | 11 +++++---
- 5 files changed, 65 insertions(+), 11 deletions(-)
+ Reads take the viewing scope through `SkillViewOptions` (the calling agent, which is its own scope key). The registry merges the global layer with the scope's chain: **the nearest layer wins a duplicate name outright, and rank decides duplicates only within one layer** — the tools registry's shadowing rule. One exception is absolute: a **fully-disabled** candidate (`modelInvocable: false` and `userInvocable: false`) is a hard block, and a nearer layer's same-name entry must not revive it. Rank-pooling across layers was considered and rejected: ranks were designed to order sources that know about each other, and under a global pool a later-installed repository plugin could silently displace a preset's own same-named skill by registration-order tiebreak, changing a preset's behavior remotely. Nearest-wins keeps a composition's behavior decided by its author.
+
+-Discovery caches are keyed by the resolved scope chain plus one revision counter, so a blank-session recompose — which re-parents the agent's scope key without touching the registry — is visible to the next read.
++Discovery caches are keyed by the workspace, the resolved scope chain, the informational `sessionId` when the caller supplied one, and one revision counter, so a blank-session recompose — which re-parents the agent's scope key without touching the registry — is visible to the next read, and two cold sessions sharing one standing scope never reuse a session-scoped provider result.
+
+ The composition moves with it: the web-app bundle re-enables the base `skill` registry row (only `skill-filesystem` and `tool-skill` stay preset-owned), and preset compositions drop their `isolate: skills` realm for bare rows over the host registry. The gateway's skills domain reads the host registry in the presenter scope — the live agent, else the recorded preset's standing key — so a cold session lists the catalog its composition actually serves instead of failing; the `serviceFor` branch stays for compositions that still realm-mount their own registry.
+
+@@ -26,7 +26,7 @@ The composition moves with it: the web-app bundle re-enables the base `skill` re
+
+ **Layer visibility and consumption stay separate choices.** A `minimal` agent can read the global layer in principle, but composes no `skill` tool — whether an agent has skills at all remains the preset's decision, made by mounting or omitting `tool-skill`.
+
+-**Provider options are still the borrowed caller object.** `SkillViewOptions` extends `SkillLookupOptions`; the registry consumes `scope` and providers read only their own contract from the same readonly object, preserving the existing borrow-identity guarantee.
++**Provider options are still the borrowed caller object.** `SkillViewOptions` extends `SkillLookupOptions`, which also carries an informational `sessionId` for session-aware providers; the registry consumes `scope` and includes `sessionId` in its discovery cache key, while providers read only their own contract from the same readonly object, preserving the existing borrow-identity guarantee.
+
+ **The TUI profile is unaffected.** With every row at host, there is exactly one (global) layer and the merged view equals the old single-registry view, ranks and all.
+
+diff --git a/.agents/notes/implemented/architecture/2026-08-09-layered-skill-registry.zh.md b/.agents/notes/implemented/architecture/2026-08-09-layered-skill-registry.zh.md
+index f7c0578..96d12fc 100644
+--- a/.agents/notes/implemented/architecture/2026-08-09-layered-skill-registry.zh.md
++++ b/.agents/notes/implemented/architecture/2026-08-09-layered-skill-registry.zh.md
+@@ -16,7 +16,7 @@ agent-preset stack 曾把整个 skill 能力——注册表、本地提供方和
+
+ 读取通过 `SkillViewOptions` 携带观察 scope（调用中的 agent，agent 本身就是自己的 scope key）。注册表将全局层与该 scope 的链合并：**最近层直接赢得重名，rank 只在单层内裁决重名**——即工具注册表的遮蔽规则。唯一例外是绝对化的：**完全禁用**（`modelInvocable: false` 且 `userInvocable: false`）的候选是硬阻断，较近层的同名条目不得复活它。曾考虑跨层 rank 合池并予以否决：rank 的设计前提是各来源彼此知情；在全局池下，后安装的 repository 插件可能凭注册顺序平手规则静默顶掉 preset 自带的同名 skill，远程改变 preset 的行为。最近层优先让组合的行为由其作者决定。
+
+-发现缓存以解析后的 scope 链加一个修订计数为键，因此空会话重组——只重设 agent scope key 的父级、不触碰注册表——对下一次读取立即可见。
++发现缓存以工作区、解析后的 scope 链、调用方提供的信息性 `sessionId`（如有）和一个修订计数为键，因此空会话重组——只重设 agent scope key 的父级、不触碰注册表——对下一次读取立即可见；共享同一常驻 scope 的两个冷会话也不会复用彼此依赖会话的提供方结果。
+
+ 组合随之调整：web-app bundle 重新启用 base 的 `skill` 注册表行（只有 `skill-filesystem` 与 `tool-skill` 仍归 preset），preset 组合拆掉 `isolate: skills` realm，改为直接落在宿主注册表上的平铺行。网关的 skills 域以 presenter scope 读取宿主注册表——存活 agent，否则记录在案的 preset 的 standing key——冷会话由此列出其组合真正供给的目录而不再报错；`serviceFor` 分支保留，兼容仍以 realm 自挂注册表的组合。
+
+@@ -26,7 +26,7 @@ agent-preset stack 曾把整个 skill 能力——注册表、本地提供方和
+
+ **层可见性与消费仍是两个独立选择。** `minimal` agent 原则上可读全局层，但不组合 `skill` 工具——agent 是否拥有 skill 依旧由 preset 通过挂载或省略 `tool-skill` 决定。
+
+-**提供方选项仍是借用的调用方对象。**`SkillViewOptions` 扩展 `SkillLookupOptions`；注册表消费 `scope`，提供方只从同一个只读对象中读取自己的契约，保持既有的借用恒等保证。
++**提供方选项仍是借用的调用方对象。**`SkillViewOptions` 扩展 `SkillLookupOptions`，后者还携带供会话感知提供方使用的信息性 `sessionId`；注册表消费 `scope` 并把 `sessionId` 纳入发现缓存键，提供方只从同一个只读对象中读取自己的契约，保持既有的借用恒等保证。
+
+ **TUI profile 不受影响。**所有行都在宿主时只有一个（全局）层，合并视图等于旧的单注册表视图，rank 行为不变。
 
 diff --git a/packages/host/apiproxy/src/api-proxy.ts b/packages/host/apiproxy/src/api-proxy.ts
-index 2dc01ed4ea..fe62e826be 100644
+index bad8abc..2edb305 100644
 --- a/packages/host/apiproxy/src/api-proxy.ts
 +++ b/packages/host/apiproxy/src/api-proxy.ts
-@@ -3176,7 +3176,15 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
+@@ -3160,7 +3160,15 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
            return err(request, { code: 'internal', message: 'skill registry is absent: neither this session\'s agent preset nor the host composition mounts @deepseek-ai/dsh-skill', details: {} })
          }
          try {
@@ -33,13 +76,13 @@ index 2dc01ed4ea..fe62e826be 100644
              skills: skills.map(skill => ({
                name: skill.name,
 diff --git a/packages/host/apiproxy/tests/api-proxy-agent-preset.spec.ts b/packages/host/apiproxy/tests/api-proxy-agent-preset.spec.ts
-index 072fd2ab2e..e5b26eb030 100644
+index 072fd2a..e5b26eb 100644
 --- a/packages/host/apiproxy/tests/api-proxy-agent-preset.spec.ts
 +++ b/packages/host/apiproxy/tests/api-proxy-agent-preset.spec.ts
 @@ -637,12 +637,12 @@ describe('skills over the layered host registry', () => {
      expect(seen).toEqual([ctx.agents.get(SessionId('h1'))])
    })
- 
+
 -  it('resolves a cold session to its recorded preset standing key', async () => {
 +  it('resolves a cold session to its recorded preset standing key and passes the session id', async () => {
      const { api, ctx } = await harness(['standard', 'minimal'])
@@ -54,18 +97,18 @@ index 072fd2ab2e..e5b26eb030 100644
      } as never)
 @@ -651,7 +651,7 @@ describe('skills over the layered host registry', () => {
      const response = await api.skills.list(request({ sessionId: SessionId('h2') }))
- 
+
      expect(response.result).toMatchObject({ ok: true, value: { skills: [] } })
 -    expect(seen).toEqual([standingKeys.get('minimal')])
 +    expect(seen).toEqual([{ scope: standingKeys.get('minimal'), sessionId: 'h2' }])
    })
- 
+
    it('serves the global view when the roster no longer supplies the recorded preset', async () => {
 diff --git a/packages/skill/skill/src/index.ts b/packages/skill/skill/src/index.ts
-index 6191e01f81..fabc47468c 100644
+index 915174f..6efe2c6 100644
 --- a/packages/skill/skill/src/index.ts
 +++ b/packages/skill/skill/src/index.ts
-@@ -104,6 +104,15 @@ export type SkillRegistration = Omit<SkillDefinition, 'invocation' | 'provider'>
+@@ -106,6 +106,15 @@ export type SkillRegistration = Omit<SkillDefinition, 'invocation' | 'provider'>
  export interface SkillLookupOptions {
    /** Workspace selector for the current lookup. */
    readonly cwd?: string | undefined
@@ -81,7 +124,7 @@ index 6191e01f81..fabc47468c 100644
    /** Abort discovery or loading work for the current caller. */
    readonly signal?: AbortSignal | undefined
  }
-@@ -525,7 +534,7 @@ export class SkillRegistry extends Service {
+@@ -517,7 +526,7 @@ export class SkillRegistry extends Service {
        // The chain is part of the key rather than assumed stable: a blank-session
        // recompose re-parents an existing scope without touching this registry,
        // and only a chain-bearing key makes the next read see the new preset.
@@ -89,11 +132,11 @@ index 6191e01f81..fabc47468c 100644
 +      const key = this.collectCacheKey(options.cwd, scopeChainOf(options.scope), options.sessionId, revision)
        const cached = this.collectCache.get(key)
        if (cached !== undefined) return { entries: cached, cacheable: true }
- 
-@@ -650,8 +659,13 @@ export class SkillRegistry extends Service {
+
+@@ -642,8 +651,13 @@ export class SkillRegistry extends Service {
      return id
    }
- 
+
 -  private collectCacheKey(cwd: string | undefined, chain: ScopeKey[], revision: number): string {
 -    return JSON.stringify({ cwd, scopes: chain.map(key => this.scopeId(key)), revision })
 +  private collectCacheKey(
@@ -104,16 +147,16 @@ index 6191e01f81..fabc47468c 100644
 +  ): string {
 +    return JSON.stringify({ cwd, scopes: chain.map(key => this.scopeId(key)), sessionId, revision })
    }
- 
+
    /** Notify catalog observers without making their refresh work load-bearing. */
 diff --git a/packages/skill/skill/tests/skill.spec.ts b/packages/skill/skill/tests/skill.spec.ts
-index bebece8484..fddc52858c 100644
+index bebece8..fddc528 100644
 --- a/packages/skill/skill/tests/skill.spec.ts
 +++ b/packages/skill/skill/tests/skill.spec.ts
 @@ -677,6 +677,33 @@ describe('SkillRegistry registry', () => {
      expect(flakyCalls).toBe(3)
    })
- 
+
 +  it('keys provider discovery by the informational sessionId', async () => {
 +    const ctx = new Context()
 +    await ctx.plugin(SkillRegistry)
@@ -145,7 +188,7 @@ index bebece8484..fddc52858c 100644
      const ctx = new Context()
      await ctx.plugin(SkillRegistry)
 diff --git a/packages/skill/tool-skill/src/index.ts b/packages/skill/tool-skill/src/index.ts
-index e2a0cc2dca..1df7bb05d4 100644
+index e2a0cc2..1df7bb0 100644
 --- a/packages/skill/tool-skill/src/index.ts
 +++ b/packages/skill/tool-skill/src/index.ts
 @@ -130,7 +130,12 @@ export function apply(ctx: Context, config: Config = {}): void {
@@ -180,6 +223,3 @@ index e2a0cc2dca..1df7bb05d4 100644
        : { skills: [], complete: true }
      signal.throwIfAborted()
      if (!snapshot.complete) return decision
--- 
-2.54.0
-

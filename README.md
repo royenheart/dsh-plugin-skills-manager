@@ -10,27 +10,29 @@ dsh 插件：按 **会话 > 工作区 > 全局** 三个作用域启用/禁用 sk
 
 ---
 
-## ⚠️ 前置条件：必须先给 deepseek-harness 打四个补丁
+## ⚠️ 前置条件：基于 dsh-v0.1.1-rc.2 仍需打三个补丁
 
-标准 dsh（当前 rc.8 / master）还缺四个插件侧的通用 seam，本插件需要它们才能完整工作：
+以官方 `dsh-v0.1.1-rc.2` 为基线复核后，官方已经吸收了本插件早先要求的一部分通用 seam：
+
+- settings 面已服务所有已注册 namespace，旧的 `settings.register({ expose: 'web' })` 补丁不再需要；
+- 宿主 `SkillSummary` 已带 `source`，`SkillRegistry` 已按 scope 分层、`SkillLookupOptions` 已支持 `cwd`、冷会话会解析到 preset 的 standing scope；
+- 浏览器侧已有 `settings.section` / `conversation.view` / `conversation.input.right` slot，插件不再需要工作区三点菜单入口（该入口需要的 `sidebar.workspaces.entry` slot 补丁已从本仓库移除）。
+
+还剩下三个插件侧的通用 seam 缺口：
 
 | 缺口 | 补丁 |
 |---|---|
-| 工作区三点菜单没有 per-workspace 子 slot，插件无法加「技能管理」入口 | `patches/0001`（对应 Discussion #1413） |
-| `skill.list` 不返回 `source`、也只能按 `sessionId` 寻址；跨层 deny 不生效 | `patches/0002`（对应 Discussion #1427 的 source/cwd，外加「fully-disabled = deny wins across layers」） |
+| `skill.list` wire 行不返回 `source`、请求只收 `sessionId` 不收 `cwd`；跨层「fully-disabled = deny wins」不成立 | `patches/0002`（对应 Discussion #1427 的 source/cwd，外加 deny-wins） |
 | 宿主 skill registry 会发 `skills/change`，但浏览器不转发，`/` picker 的 per-session 缓存不失效 | `patches/0003` |
 | 冷会话的 `skill.list` 只带 preset standing scope（无 session 身份），session 级禁用无法解析 | `patches/0004` |
 
-> rc.8 已把 settings 面改为「所有已注册 namespace 都可被 Web settings 面读取/写入」，因此旧的 `settings.register({ expose: 'web' })` 补丁不再需要。
-
-`patches/` 下就是这四个 dsh 补丁，必须在构建/运行 dsh 之前应用：
+`patches/` 下就是这三个 dsh 补丁，必须在构建/运行 dsh 之前应用：
 
 ```bash
-cd /path/to/deepseek-harness          # 建议基于 master / rc.8 附近的干净 worktree
-git am /path/to/dsh-plugin-skills-manager/patches/0001-feat-add-sidebar-workspaces.entry.patch
-git am /path/to/dsh-plugin-skills-manager/patches/0002-fix-skill-listing-source-cwd-and-plugin-enforcement-seams.patch
-git am /path/to/dsh-plugin-skills-manager/patches/0003-fix-forward-skills-change-to-web-clients.patch
-git am /path/to/dsh-plugin-skills-manager/patches/0004-feat-pass-addressed-session-id-through-skill-lookups.patch
+cd /path/to/deepseek-harness          # 基于 dsh-v0.1.1-rc.2 的干净 worktree
+git apply /path/to/dsh-plugin-skills-manager/patches/0002-fix-skill-listing-source-cwd-and-plugin-enforcement-seams.patch
+git apply /path/to/dsh-plugin-skills-manager/patches/0003-fix-forward-skills-change-to-web-clients.patch
+git apply /path/to/dsh-plugin-skills-manager/patches/0004-feat-pass-addressed-session-id-through-skill-lookups.patch
 
 # 用补丁后的源码构建
 pnpm install
@@ -39,18 +41,17 @@ pnpm run build
 
 补丁内容说明：
 
-- `0001`：`ui-workspace` 新增通用 `sidebar.workspaces.entry` **list slot**（`id/label/order/icon` 语义，`icon` 为 list slot 新增的通用可选字段），工作区三点菜单把插件条目排在「重命名」与「删除」之间，并渲染插件提供的 leading icon；选中后在通用 `Modal` 里渲染该 slot；label 完全来自插件自己的 locale，dsh 侧没有硬编码文案。
 - `0002`：`skill.list` 支持 `{ sessionId }` 或 `{ cwd }` 寻址，wire 行新增 `source`；skill registry 把「完全禁用」的候选作为跨层硬阻断，较近层不得复活。
-- `0003`：把宿主既有的 `skills/change` 加入 `API_REMOTE_FORWARDED_EVENTS`，`ui-skill` 订阅后清空全部 session 缓存；禁用/重启用后 `/` picker 无需刷新即可收敛。
+- `0003`：把宿主既有的 `skills/change` 加入 `API_REMOTE_FORWARDED_EVENTS`（并把该 event 声明迁到 `dsh-skill` 的 client-safe `./types`），`ui-skill` 订阅后清空全部 session 缓存；禁用/重启用后 `/` picker 无需刷新即可收敛。
 - `0004`：`SkillLookupOptions` 增加 informational `sessionId`（并纳入 registry 缓存键），`apiproxy` 与 `dsh-tool-skill` 透传；冷会话的 `skill.list` 也能按 session 解析覆盖。
-- 补丁里 **不含** 任何 `skills-manager` 专属字符串或专属样式；settings 已随 rc.8 全量暴露，弹窗宽度由插件自己的 CSS 解决。
+- 补丁里 **不含** 任何 `skills-manager` 专属字符串或专属样式；弹窗宽度由插件自己的 CSS 解决。
 
-> 后续跟进：等 [#1413](https://github.com/deepseek-ai/deepseek-harness/discussions/1413)（workspace slot）、[#1427](https://github.com/deepseek-ai/deepseek-harness/discussions/1427)（source/cwd）、`skills/change` 转发与 `sessionId` 透传都落地上游后，才可以去掉本地 dsh 补丁、纯插件侧安装。
+> 后续跟进：等 [#1427](https://github.com/deepseek-ai/deepseek-harness/discussions/1427)（source/cwd）、`skills/change` 转发与 `sessionId` 透传都落地上游后，才可以去掉本地 dsh 补丁、纯插件侧安装。工作区三点菜单入口已在本插件侧退役（设置页工作区页签已覆盖同一能力）。
 
 ## 功能
 
 1. **全局技能设置** — 在 dsh 设置里启用/禁用技能，写入 `settings.yaml` 的 `skills-manager` namespace；技能清单跟随当前会话发现（复用 `skill.list` RPC）。
-2. **工作区覆盖** — 工作区三点菜单里的「技能管理」入口（补丁 0001），以及设置页内的「工作区」页签；技能发现走 `skill.list({ cwd })`，不依赖该工作区已有会话。
+2. **工作区覆盖** — 设置页内的「工作区」页签；技能发现走 `skill.list({ cwd })`，不依赖该工作区已有会话。
 3. **会话覆盖** — 会话「轨迹」右侧的「技能」页签；支持 Shift 连续多选 / Ctrl 独立多选后批量启用/禁用。
 
 ## 技能识别范围
@@ -96,7 +97,6 @@ dsh-plugin-skills-manager/
 ├── install.py               # 自动安装/卸载（默认构建当前 checkout 并 file: 安装）
 ├── cordis.patch.yml         # dsh.bundle.patch 指向它，插入插件自身 host 行
 ├── patches/                 # 使用前必须打到 deepseek-harness 的补丁
-│   ├── 0001-feat-add-sidebar-workspaces.entry.patch
 │   ├── 0002-fix-skill-listing-source-cwd-and-plugin-enforcement-seams.patch
 │   ├── 0003-fix-forward-skills-change-to-web-clients.patch
 │   └── 0004-feat-pass-addressed-session-id-through-skill-lookups.patch
@@ -121,7 +121,7 @@ dsh-plugin-skills-manager/
 
 client 不引入自定义 RPC（自定义 Typert Remote 需要在 dsh 仓库内 codegen），而是复用两个现成 wire 面：
 
-- **覆盖读写** — `ctx.settingsScope.bind({ namespace: 'skills-manager' })`，`global` / `workspaces` / `sessions` 三块都存进 `settings.yaml`；rc.8 的 settings 面服务所有已注册 namespace，因此 host 侧注册 namespace 即可，无需任何补丁。
+- **覆盖读写** — `ctx.settingsScope.bind({ namespace: 'skills-manager' })`，`global` / `workspaces` / `sessions` 三块都存进 `settings.yaml`；dsh-v0.1.1-rc.2 的 settings 面服务所有已注册 namespace，因此 host 侧注册 namespace 即可，无需任何补丁。
 - **技能清单** — `ctx.connection.api.skills.list({ sessionId | cwd })`（补丁 0002 的 source/cwd 扩展），再与 settings 里已有的覆盖名取并集，保证被禁用的技能仍以「禁用」行出现、可重新启用。
 
 ## 强制机制
@@ -134,7 +134,6 @@ host 注册 rank-50 的 enforcement provider，把解析为 disabled 的技能�
 
 | 检测点 | 未打补丁/异常时的降级行为 | 用户可见通知 |
 |---|---|---|
-| `sidebar.workspaces.entry` slot 不存在 | 工作区三点菜单入口不注册；设置页的「工作区」页签与全局/会话入口照常工作 | 无（静默降级） |
 | settings namespace 未被提供（`settingsScope` 状态为 `unavailable`） | 面板仍可浏览技能清单，但启用/禁用/重置/添加不执行，避免假装保存成功 | 原生 `Toast` 顶部横幅提示一次，面板内同时显示说明 |
 | `skill.list` 返回的行没有 `source` | 不再按 `.agents`/dsh 来源过滤，列出当前会话发现的全部技能 | 同上 |
 | `skill.list({ cwd })` 被未打补丁的 host 拒绝 | 工作区面板先尝试复用该工作区下的会话按 `{ sessionId }` 列出；仍失败则回退为「覆盖名 + 手动添加」 | 同上 |
@@ -142,7 +141,6 @@ host 注册 rank-50 的 enforcement provider，把解析为 disabled 的技能�
 
 也就是说，缺哪个补丁，插件就退化成哪种形态：
 
-- **缺 workspace slot**：只剩「设置页工作区页签 + 全局设置页 + 会话页签」入口，工作区三点菜单入口不出现；
 - **缺 settings 提供**：面板变成只读浏览（能看到技能清单，但任何覆盖写操作不执行、不假装保存成功）；
 - **缺 `skill.list` source**：退化为「不过滤来源的合并清单」（`.agents`/dsh 来源区分与全局页过滤都关闭）；
 - **缺 `skill.list` cwd**：工作区清单退化为「复用该工作区下会话的 `{sessionId}` 列表」，再不行就是「已存覆盖名 + 按名称手动添加」；
@@ -159,7 +157,7 @@ npm run build       # tsdown 打包 host/client
 
 ## 已知限制
 
-- **必须使用打过 `patches/` 四个补丁的 dsh**；标准 rc.8 构建下，工作区三点菜单入口缺失、skill.list 无 source/cwd、禁用对模型不生效；缺 0003 时 `/` picker 缓存不随禁用失效，缺 0004 时冷会话的 session 级禁用无法进入 picker 过滤。
+- **必须使用打过 `patches/` 三个补丁的 dsh**；标准 dsh-v0.1.1-rc.2 构建下，skill.list wire 无 source/cwd、跨层禁用对模型不生效；缺 0003 时 `/` picker 缓存不随禁用失效，缺 0004 时冷会话的 session 级禁用无法进入 picker 过滤。
 - **`/` 菜单失效依赖 `skills/change` 的浏览器转发（补丁 0003）** — 禁用写入后，打开中的菜单会在下一次查询时重新拉取；宿主调用路径（手工输入 `/name`）始终由 `dsh-tool-skill` 的 `isUserInvocable` 检查兜底。
 - **技能清单只含 user-invocable 项** — `skill.list` 只返回 user-invocable 目录，`userInvocable: false` 的「仅模型」技能不会出现在管理列表里；标准 profile 中这类技能很少。
 - **无会话时的工作区/全局列表按默认 preset 解析** — 没有 live agent 可借用时，使用默认 preset 的 standing scope（与补丁 0002 中 `skill.list({ cwd })` 的行为一致）。

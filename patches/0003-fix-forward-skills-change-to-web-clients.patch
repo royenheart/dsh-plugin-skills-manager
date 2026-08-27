@@ -1,25 +1,151 @@
-From 07d9da334875e939bb31e9878d67a3cccc42c1a5 Mon Sep 17 00:00:00 2001
-From: royenheart <royenheart@outlook.com>
-Date: Sun, 16 Aug 2026 10:10:59 +0800
-Subject: [PATCH] fix: forward skills/change to Web clients and invalidate
- picker catalogs
+diff --git a/.agents/notes/implemented/architecture/2026-08-10-remote-event-delivery.i18n.yaml b/.agents/notes/implemented/architecture/2026-08-10-remote-event-delivery.i18n.yaml
+index f068885..6221708 100644
+--- a/.agents/notes/implemented/architecture/2026-08-10-remote-event-delivery.i18n.yaml
++++ b/.agents/notes/implemented/architecture/2026-08-10-remote-event-delivery.i18n.yaml
+@@ -2,5 +2,5 @@
+ # side as of the last confirmed-consistent state. Both languages carry equal authority;
+ # after editing either side, bring the other along and re-record with:
+ #   pnpm run verify-translation-pairing --write .agents/notes/implemented/architecture/2026-08-10-remote-event-delivery.md
+-2026-08-10-remote-event-delivery.md: ee3d9884b53f5fa5d0b0072660888c5f4d283b1b
+-2026-08-10-remote-event-delivery.zh.md: 01777bd8818d72cfc9650b9d35bc5ae5ee82d880
++2026-08-10-remote-event-delivery.md: da6eaff50c13d45d5839f2ee7205929a2f113811
++2026-08-10-remote-event-delivery.zh.md: b38dbefc63993e3379a88b295df0e77e94ea0032
+diff --git a/.agents/notes/implemented/architecture/2026-08-10-remote-event-delivery.md b/.agents/notes/implemented/architecture/2026-08-10-remote-event-delivery.md
+index ee3d988..da6eaff 100644
+--- a/.agents/notes/implemented/architecture/2026-08-10-remote-event-delivery.md
++++ b/.agents/notes/implemented/architecture/2026-08-10-remote-event-delivery.md
+@@ -8,7 +8,7 @@ English | [中文](2026-08-10-remote-event-delivery.zh.md)
 
----
- packages/api/remotes/package.json                 |  2 ++
- packages/api/remotes/src/client/index.ts          |  3 +++
- packages/api/remotes/src/index.ts                 |  4 ++++
- packages/api/remotes/src/remote-events.ts         |  1 +
- packages/api/remotes/src/types.ts                 |  4 ++++
- packages/api/remotes/tsconfig.client.json         |  3 +++
- packages/api/remotes/tsconfig.host.json           |  3 +++
- .../runtime/tests/wire-events.client.spec.ts      |  1 -
- packages/client/ui-skill/src/client/index.ts      |  6 ++++++
- .../ui-skill/tests/browser-plugin.client.spec.ts  | 15 +++++++++++++++
- pnpm-lock.yaml                                    | 11 +++++++----
- 11 files changed, 48 insertions(+), 5 deletions(-)
+ [Typert Gateway targeted method calls](../../implemented/architecture/2026-08-02-typert-remote-method-calls.md) cover only the request/response shape and deliberately leave Session event streams and stateful interactions to separate designs. Every **one-way Host-to-consumer push** therefore still rides the legacy API Proxy.
+
+-The Host owns a family of one-way events whose payloads are already JSON and whose emission never binds an AgentScope: `agent-preset/selected`, `commands/change`, `credentials/reference-updated`, `llm/adapters-updated`, and `settings/document-updated`. Reaching one UI subscriber took four hops: the Host cordis event, a hand-written `HostFrame` variant plus its zod branch in apiproxy, a hand-written bridge in client/runtime that re-emitted it as a Client cordis event, and finally the consumer's `ctx.on(...)`. Adding one such event edited five places (frame union, zod union, host-stream listener, client bridge, a duplicated Client-side `Events` declaration), and not one of them stated a new fact: the name, the payload type, and the emission point were all declared by the owner package's cordis `Events` merge.
++The Host owns a family of one-way events whose payloads are already JSON and whose emission never binds an AgentScope: `agent-preset/selected`, `commands/change`, `credentials/reference-updated`, `llm/adapters-updated`, `settings/document-updated`, and `skills/change`. Reaching one UI subscriber took four hops: the Host cordis event, a hand-written `HostFrame` variant plus its zod branch in apiproxy, a hand-written bridge in client/runtime that re-emitted it as a Client cordis event, and finally the consumer's `ctx.on(...)`. Adding one such event edited five places (frame union, zod union, host-stream listener, client bridge, a duplicated Client-side `Events` declaration), and not one of them stated a new fact: the name, the payload type, and the emission point were all declared by the owner package's cordis `Events` merge.
+
+ That duplicated declaration is also **lossy**: the Client side restates it as `settings/changed(ns: string)`, flattening a branded type into bare `string` — the opposite of the Remote method contract, where a consumer type points at the business package's one canonical symbol.
+
+@@ -22,11 +22,11 @@ The consumer Remote surface carries one one-way subscription verb, `ctx.remote.$
+ - Event **signatures** get no second table. Each owner package moves its cordis `Events` declaration into its client-safe, type-only `./types` export, so both faces read the same declaration and `$on`'s listener type is `Events[Event]` itself. "Verbatim" then holds by construction rather than by proof.
+ - Only cordis's *type shape* is borrowed, not its event system: delivery semantics, the subscription registry, and failure containment belong to Typert.
+
+-When an `Events` entry's signature reaches a Host-only symbol (a Service, `Agent`, a Context), the answer is to **split the code until the entry lands cleanly in `./types`** — never a declaration half-left in `index.ts`, and never a structurally equivalent shadow type in `./types`. None of the five packages needs that here: their entries reach only `SettingsNamespace`, `SettingsUpdateSource`, `CredentialRef`, and `SessionId`, all pure types. The agent-presets package renames its previous vocabulary module to `preset.ts`, leaving the exported `types.ts` dedicated to the client-safe event declaration.
++When an `Events` entry's signature reaches a Host-only symbol (a Service, `Agent`, a Context), the answer is to **split the code until the entry lands cleanly in `./types`** — never a declaration half-left in `index.ts`, and never a structurally equivalent shadow type in `./types`. None of the selected owner packages needs that here: their entries reach only `SettingsNamespace`, `SettingsUpdateSource`, `CredentialRef`, and `SessionId`, all pure types. The agent-presets package renames its previous vocabulary module to `preset.ts`, leaving the exported `types.ts` dedicated to the client-safe event declaration.
+
+-All five events ride this path, and their dedicated `HostFrame` variants or Client aliases are gone. Model consumers subscribe directly to both owner inputs, `llm/adapters-updated` and `settings/document-updated`; preset-derived consumers subscribe to `agent-preset/selected`. Frames that actually project or deduplicate data stay dedicated: `host/workspace-changed`/`-removed`/`host/archived-sessions-changed` (view derivation plus per-connection dedup state), and `host/session-added`/`-removed`/`host/session-status`/`host/agent-error` (live-object projection or frame-time derived fields).
++All allowlisted events ride this path, and their dedicated `HostFrame` variants or Client aliases are gone. Model consumers subscribe directly to both owner inputs, `llm/adapters-updated` and `settings/document-updated`; preset-derived consumers subscribe to `agent-preset/selected`. Frames that actually project or deduplicate data stay dedicated: `host/workspace-changed`/`-removed`/`host/archived-sessions-changed` (view derivation plus per-connection dedup state), and `host/session-added`/`-removed`/`host/session-status`/`host/agent-error` (live-object projection or frame-time derived fields).
+
+-`skills/change`, `tools/change`, and `system-prompt/change` have the same shape but **no consumer today**; under "require a current owner and need" they stay out of the allowlist and are recorded here only as the extension seat.
++`tools/change` and `system-prompt/change` have the same shape but **no consumer today**; under "require a current owner and need" they stay out of the allowlist and are recorded here only as the extension seat. `skills/change` joined the allowlist when `ui-skill` started consuming it as the provider-side catalog invalidation edge.
+
+ ### Consumer contract (dsh-typert-protocol)
+
+@@ -78,6 +78,7 @@ export const API_REMOTE_FORWARDED_EVENTS = [
+   'credentials/reference-updated',
+   'llm/adapters-updated',
+   'settings/document-updated',
++  'skills/change',
+ ] as const
+
+ // types.ts — the type face, derived
+@@ -88,7 +89,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
+ }
+ ```
+
+-Forwarding one more event is therefore **one line in that array**: the type projection, `$on`'s key surface, and the Host forwarding loop all derive from it. `ctx.remote.$on('slots/changed', …)` (a Client-local event) and `$on('skills/change', …)` (declared but unselected) are both **compile errors**.
++Forwarding one more event is therefore **one line in that array**: the type projection, `$on`'s key surface, and the Host forwarding loop all derive from it. `ctx.remote.$on('slots/changed', …)` (a Client-local event) and `$on('tools/change', …)` (declared but unselected) are both **compile errors**.
+
+ The Host face adds one shape assertion, binding the Host event vocabulary to that same array:
+
+@@ -157,7 +158,7 @@ The few Client-owned symbols are therefore **mirrored** on the test side (`scaff
+ What pins this behavior:
+
+ - A real composition test puts one `host/remote-event` frame on the real host stream per Host emit, with `event` the Host name and `args` equal element for element.
+-- Type-level negatives reject three candidate classes: a name that is not an event, a Scope-bound event (`goal/changed`), and an event whose return is not `void`. `$on('slots/changed', …)` (Client-local) and `$on('skills/change', …)` (declared but unselected) both fail to compile, so `$on`'s key surface equals the allowlist.
++- Type-level negatives reject three candidate classes: a name that is not an event, a Scope-bound event (`goal/changed`), and an event whose return is not `void`. `$on('slots/changed', …)` (Client-local) and `$on('tools/change', …)` (declared but unselected) both fail to compile, so `$on`'s key surface equals the allowlist.
+ - On the consumer side, `$on('settings/document-updated', …)` resolves `ns` as `SettingsNamespace`: the brand survives the wire.
+ - `$on`'s disposer belongs to the calling fiber, and two registrations of one function object retire independently — a table keyed on listener identity would collapse them, so subscriptions are addressed by registration.
+ - Delivery contains a listener that throws AND one that rejects a returned promise: the declared return is `void`, so nobody awaits an async listener, and its rejection would otherwise escape this containment entirely. Delivery iterates a snapshot, so subscribing or disposing mid-frame cannot change who receives that frame.
+diff --git a/.agents/notes/implemented/architecture/2026-08-10-remote-event-delivery.zh.md b/.agents/notes/implemented/architecture/2026-08-10-remote-event-delivery.zh.md
+index 01777bd..b38dbef 100644
+--- a/.agents/notes/implemented/architecture/2026-08-10-remote-event-delivery.zh.md
++++ b/.agents/notes/implemented/architecture/2026-08-10-remote-event-delivery.zh.md
+@@ -8,7 +8,7 @@ Status: implemented
+
+ [Typert Remote 方法调用](../../implemented/architecture/2026-08-02-typert-remote-method-calls.zh.md)只覆盖「一次请求一个结果」的定向调用，明确把 Session 事件流与有状态交互留在别处；Host 向消费端的**单向事件推送**因此仍然全部压在遗留的 API Proxy 上。
+
+-Host 拥有 `agent-preset/selected`、`commands/change`、`credentials/reference-updated`、`llm/adapters-updated`、`settings/document-updated` 这五条单向事件；它们既不依赖 AgentScope，载荷也本来就是 JSON。过去每条都要穿过 host cordis 事件、apiproxy 手写帧、client/runtime 手写桥和 Client 事件别名才能抵达 UI，而这些层没有陈述 owner 事件之外的新事实。
++Host 拥有 `agent-preset/selected`、`commands/change`、`credentials/reference-updated`、`llm/adapters-updated`、`settings/document-updated`、`skills/change` 这六条单向事件；它们既不依赖 AgentScope，载荷也本来就是 JSON。过去每条都要穿过 host cordis 事件、apiproxy 手写帧、client/runtime 手写桥和 Client 事件别名才能抵达 UI，而这些层没有陈述 owner 事件之外的新事实。
+
+ 那份重复声明还是**有损**的：client 侧写成 `settings/changed(ns: string)`，brand 类型在这一跳被拍平成裸 `string`，与 Remote 方法侧「消费端类型指向业务包唯一符号」的既有契约相反。
+
+@@ -22,11 +22,11 @@ Host 拥有 `agent-preset/selected`、`commands/change`、`credentials/reference
+ - 事件**签名**不另立表：owner 包把自己的 cordis `Events` 声明搬进 client-safe 的 `./types` 纯类型出口，两侧读**同一份**——`$on` 的 listener 类型就是 `Events[Event]` 本身。「原样」不需要证明，是构造性成立的。
+ - 但**只借 cordis 的类型形状，不接 cordis 的事件系统**：投递语义、注册表、异常处置全归 Typert 自己。
+
+-一条 `Events` 条目若签名里够到了 host-only 符号（Service、`Agent`、Context 等），处理方式是**把代码拆到能干净落进 `./types` 为止**；不接受「一半留 index、一半搬走」的分裂声明，也不接受在 `./types` 里造结构等价的影子类型。这五个包都不需要拆：它们的条目只够到纯类型。agent-presets 把原词汇模块改名为 `preset.ts`，让导出的 `types.ts` 专门承载 client-safe 事件声明。
++一条 `Events` 条目若签名里够到了 host-only 符号（Service、`Agent`、Context 等），处理方式是**把代码拆到能干净落进 `./types` 为止**；不接受「一半留 index、一半搬走」的分裂声明，也不接受在 `./types` 里造结构等价的影子类型。所选 owner 包都不需要拆：它们的条目只够到纯类型。agent-presets 把原词汇模块改名为 `preset.ts`，让导出的 `types.ts` 专门承载 client-safe 事件声明。
+
+-五条事件全部走这条路径，专用帧与 Client 别名都已删除。模型消费方直接订阅 `llm/adapters-updated` 和 `settings/document-updated`；preset 消费方订阅 `agent-preset/selected`。真正需要投影或去重的数据仍保留专用帧。
++名单内事件全部走这条路径，专用帧与 Client 别名都已删除。模型消费方直接订阅 `llm/adapters-updated` 和 `settings/document-updated`；preset 消费方订阅 `agent-preset/selected`。真正需要投影或去重的数据仍保留专用帧。
+
+-`skills/change`、`tools/change`、`system-prompt/change` 是同形状的纯失效事件但目前**没有任何消费者**，按「每个抽象都要有当前 owner 与需求」不进名单，只作为扩展位记录在此。
++`tools/change` 与 `system-prompt/change` 是同形状的纯失效事件但目前**没有任何消费者**，按「每个抽象都要有当前 owner 与需求」不进名单，只作为扩展位记录在此。`skills/change` 在 `ui-skill` 开始把它作为 provider 侧目录失效边消费后进入名单。
+
+ ### 消费端契约（dsh-typert-protocol）
+
+@@ -78,6 +78,7 @@ export const API_REMOTE_FORWARDED_EVENTS = [
+   'credentials/reference-updated',
+   'llm/adapters-updated',
+   'settings/document-updated',
++  'skills/change',
+ ] as const
+
+ // types.ts — the type face, derived
+@@ -88,7 +89,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
+ }
+ ```
+
+-于是**加一个事件只改这一行数组**：类型投影、`$on` 的键面、host 的转发循环全部从它派生。`ctx.remote.$on('slots/changed', …)`（client 本地事件）或 `$on('skills/change', …)`（名单没开）都是**编译错误**。
++于是**加一个事件只改这一行数组**：类型投影、`$on` 的键面、host 的转发循环全部从它派生。`ctx.remote.$on('slots/changed', …)`（client 本地事件）或 `$on('tools/change', …)`（名单没开）都是**编译错误**。
+
+ host 半再加一处形状断言，把 host 事件词汇的约束落到同一份名单上：
+
+@@ -158,7 +159,7 @@ zod 侧 `args: z.array(z.unknown())`：帧本身来自 `JSON.parse`，元素必
+ 钉住该行为的东西：
+
+ - 一个真组合测试：host 每 emit 一次，真实 host 流就出一帧 `host/remote-event`，`event` 为 host 原名、`args` 与实参逐元素相等。
+-- 类型层负例拒绝三类候选：不是事件的名字、绑 Scope 的事件（`goal/changed`）、返回值非 `void` 的事件。`$on('slots/changed', …)`（client 本地事件）与 `$on('skills/change', …)`（已声明但未选中）都编译失败——因此 `$on` 的键面恰好等于名单。
++- 类型层负例拒绝三类候选：不是事件的名字、绑 Scope 的事件（`goal/changed`）、返回值非 `void` 的事件。`$on('slots/changed', …)`（client 本地事件）与 `$on('tools/change', …)`（已声明但未选中）都编译失败——因此 `$on` 的键面恰好等于名单。
+ - 消费端 `$on('settings/document-updated', …)` 把 `ns` 解析为 `SettingsNamespace`：brand 穿过 wire 存活。
+ - `$on` 的 disposer 归属调用方 fiber；同一个函数对象订阅两次时两条注册各自独立退订——按 listener 身份做键的表会把它们合并，所以订阅按注册项寻址。
+ - 投递同时收容抛出的 listener 与拒绝所返回 promise 的 listener：声明返回值是 `void`，没人 await 异步 listener，其拒绝否则会完全逃出这层收容。投递遍历快照，因此派发中订阅或退订都不会改变本帧的接收者集合。
+diff --git a/packages/api/remotes/README.md b/packages/api/remotes/README.md
+index 18d39c6..e140810 100644
+--- a/packages/api/remotes/README.md
++++ b/packages/api/remotes/README.md
+@@ -14,7 +14,7 @@ This package contains no transport or Host service discovery logic. Its Client f
+
+ `src/remote-events.ts` holds `API_REMOTE_FORWARDED_EVENTS`, the allowlist of Host cordis events this application forwards to consumers verbatim — no projection, no redaction, no renaming — and therefore the legal key set of `ctx.remote.$on`; the type-only `src/types.ts` derives its selection face. Forwarding one more event is an entry in that array and nothing else: the type projection, the consumer key face, and the Host forwarding loop all derive from it.
+
+-The listener signature is not restated here. Each allowlisted event's cordis `Events` declaration lives in its owner package's client-safe `./types` export (`dsh-agent-presets`, `dsh-commands`, `dsh-credentials`, `dsh-llm`, `dsh-settings`), and both faces of this package pull those declarations in, so "forwarded verbatim" holds by construction rather than by proof. The Host face additionally asserts the list against `TypertForwardableEvent`, which rejects a name that is not a declared event, one that binds an AgentScope, and one whose shape is not one-way.
++The listener signature is not restated here. Each allowlisted event's cordis `Events` declaration lives in its owner package's client-safe `./types` export (`dsh-agent-presets`, `dsh-commands`, `dsh-credentials`, `dsh-llm`, `dsh-settings`, `dsh-skill`), and both faces of this package pull those declarations in, so "forwarded verbatim" holds by construction rather than by proof. The Host face additionally asserts the list against `TypertForwardableEvent`, which rejects a name that is not a declared event, one that binds an AgentScope, and one whose shape is not one-way.
+
+ ## Build boundary
+
+diff --git a/packages/api/remotes/README.zh.md b/packages/api/remotes/README.zh.md
+index bf3dfbb..43cf63a 100644
+--- a/packages/api/remotes/README.zh.md
++++ b/packages/api/remotes/README.zh.md
+@@ -14,7 +14,7 @@
+
+ `src/remote-events.ts` 持有 `API_REMOTE_FORWARDED_EVENTS`——本应用原样转发给消费端的 Host cordis 事件名单（无投影、无脱敏、无改名），它同时就是 `ctx.remote.$on` 的合法键集；只含类型的 `src/types.ts` 派生其选择面。多转发一个事件只需在该数组里加一行：类型投影、消费端键面与 Host 转发循环全部由它派生。
+
+-监听器签名不在此处重写。名单内每条事件的 cordis `Events` 声明都住在其 owner 包 client-safe 的 `./types` 出口（`dsh-agent-presets`、`dsh-commands`、`dsh-credentials`、`dsh-llm`、`dsh-settings`），本包两个 face 都把那些声明纳入编译面，因此「原样转发」是构造性成立的，不需要另立证明。Host face 还额外把名单断言给 `TypertForwardableEvent`：未声明的事件名、绑定 AgentScope 的事件、以及形状不是单向的事件都会在此被拒绝。
++监听器签名不在此处重写。名单内每条事件的 cordis `Events` 声明都住在其 owner 包 client-safe 的 `./types` 出口（`dsh-agent-presets`、`dsh-commands`、`dsh-credentials`、`dsh-llm`、`dsh-settings`、`dsh-skill`），本包两个 face 都把那些声明纳入编译面，因此「原样转发」是构造性成立的，不需要另立证明。Host face 还额外把名单断言给 `TypertForwardableEvent`：未声明的事件名、绑定 AgentScope 的事件、以及形状不是单向的事件都会在此被拒绝。
+
+ ## 构建边界
 
 diff --git a/packages/api/remotes/package.json b/packages/api/remotes/package.json
-index e73460358f..c75d9d682e 100644
+index 102344b..d7311f8 100644
 --- a/packages/api/remotes/package.json
 +++ b/packages/api/remotes/package.json
 @@ -74,6 +74,7 @@
@@ -39,36 +165,31 @@ index e73460358f..c75d9d682e 100644
      "@deepseek-ai/cordis": "workspace:^"
    }
 diff --git a/packages/api/remotes/src/client/index.ts b/packages/api/remotes/src/client/index.ts
-index 6a5164f160..ed86e8bc44 100644
+index 6a5164f..6767004 100644
 --- a/packages/api/remotes/src/client/index.ts
 +++ b/packages/api/remotes/src/client/index.ts
-@@ -30,6 +30,9 @@ export type {} from '@deepseek-ai/dsh-credentials/types'
+@@ -30,6 +30,7 @@ export type {} from '@deepseek-ai/dsh-credentials/types'
  export type {} from '@deepseek-ai/dsh-llm/types'
  export type {} from '@deepseek-ai/dsh-agent-presets/types'
  export type {} from '@deepseek-ai/dsh-settings/types'
-+// dsh-skill declares `skills/change` on its package root; the type-only
-+// re-export carries that Cordis event signature into every client consumer.
-+export type {} from '@deepseek-ai/dsh-skill'
- 
++export type {} from '@deepseek-ai/dsh-skill/types'
+
  /**
   * The carrier's Client-facing types, re-exported so a business package names one
 diff --git a/packages/api/remotes/src/index.ts b/packages/api/remotes/src/index.ts
-index 6572c11938..37a6754eb0 100644
+index 6572c11..c1ea613 100644
 --- a/packages/api/remotes/src/index.ts
 +++ b/packages/api/remotes/src/index.ts
-@@ -13,6 +13,10 @@ import type {} from '@deepseek-ai/dsh-credentials/types'
+@@ -13,6 +13,7 @@ import type {} from '@deepseek-ai/dsh-credentials/types'
  import type {} from '@deepseek-ai/dsh-llm/types'
  import type {} from '@deepseek-ai/dsh-agent-presets/types'
  import type {} from '@deepseek-ai/dsh-settings/types'
-+// dsh-skill declares `skills/change` in its package root (no `/types`
-+// subpath); the type-only import carries that declaration without pulling the
-+// host service into the emitted Client assembly.
-+import type {} from '@deepseek-ai/dsh-skill'
- 
++import type {} from '@deepseek-ai/dsh-skill/types'
+
  export {
    ApiRemoteSessionNotFound,
 diff --git a/packages/api/remotes/src/remote-events.ts b/packages/api/remotes/src/remote-events.ts
-index 2174336532..662d4f8447 100644
+index 949778c..ad9a3e8 100644
 --- a/packages/api/remotes/src/remote-events.ts
 +++ b/packages/api/remotes/src/remote-events.ts
 @@ -26,4 +26,5 @@ export const API_REMOTE_FORWARDED_EVENTS = [
@@ -78,22 +199,19 @@ index 2174336532..662d4f8447 100644
 +  'skills/change',
  ] as const
 diff --git a/packages/api/remotes/src/types.ts b/packages/api/remotes/src/types.ts
-index 6e14546261..da4e9e728a 100644
+index 6e14546..0726c09 100644
 --- a/packages/api/remotes/src/types.ts
 +++ b/packages/api/remotes/src/types.ts
-@@ -10,6 +10,10 @@
+@@ -10,6 +10,7 @@
   */
- 
+
  import type { API_REMOTE_FORWARDED_EVENTS } from './remote-events.ts'
-+// Bring the `skills/change` Cordis event declaration into both compiler faces;
-+// dsh-skill has no client-only `/types` subpath, so this imports the package
-+// root type-only and contributes nothing to the emitted assembly.
-+import type {} from '@deepseek-ai/dsh-skill'
- 
++import type {} from '@deepseek-ai/dsh-skill/types'
+
  /** Type projection of the allowlist; the consumer and the Host read this one. */
  export type ApiRemoteForwardedEvent = typeof API_REMOTE_FORWARDED_EVENTS[number]
 diff --git a/packages/api/remotes/tsconfig.client.json b/packages/api/remotes/tsconfig.client.json
-index 49c7276d42..16f8e8a61a 100644
+index 49c7276..16f8e8a 100644
 --- a/packages/api/remotes/tsconfig.client.json
 +++ b/packages/api/remotes/tsconfig.client.json
 @@ -54,6 +54,9 @@
@@ -107,7 +225,7 @@ index 49c7276d42..16f8e8a61a 100644
        "path": "../../typert/protocol"
      }
 diff --git a/packages/api/remotes/tsconfig.host.json b/packages/api/remotes/tsconfig.host.json
-index 61eae810f4..f39fbc9f7e 100644
+index 61eae81..f39fbc9 100644
 --- a/packages/api/remotes/tsconfig.host.json
 +++ b/packages/api/remotes/tsconfig.host.json
 @@ -43,6 +43,9 @@
@@ -121,7 +239,7 @@ index 61eae810f4..f39fbc9f7e 100644
        "path": "../../runtime-diagnostics/invariants"
      },
 diff --git a/packages/client/runtime/tests/wire-events.client.spec.ts b/packages/client/runtime/tests/wire-events.client.spec.ts
-index 13365c1462..47883023ad 100644
+index fbc4204..27fed7b 100644
 --- a/packages/client/runtime/tests/wire-events.client.spec.ts
 +++ b/packages/client/runtime/tests/wire-events.client.spec.ts
 @@ -36,7 +36,6 @@ function forwardedEventContracts(ctx: Context): void {
@@ -133,7 +251,7 @@ index 13365c1462..47883023ad 100644
  }
  void forwardedEventContracts
 diff --git a/packages/client/ui-skill/src/client/index.ts b/packages/client/ui-skill/src/client/index.ts
-index 738034e4e8..c516f2ef90 100644
+index 738034e..c516f2e 100644
 --- a/packages/client/ui-skill/src/client/index.ts
 +++ b/packages/client/ui-skill/src/client/index.ts
 @@ -180,6 +180,12 @@ export function apply(ctx: ClientContext): void {
@@ -150,7 +268,7 @@ index 738034e4e8..c516f2ef90 100644
    ctx.effect(() => {
      const unregister = inputTriggers.registerSource(source)
 diff --git a/packages/client/ui-skill/tests/browser-plugin.client.spec.ts b/packages/client/ui-skill/tests/browser-plugin.client.spec.ts
-index 2f8da20713..3ced361347 100644
+index 2f8da20..3ced361 100644
 --- a/packages/client/ui-skill/tests/browser-plugin.client.spec.ts
 +++ b/packages/client/ui-skill/tests/browser-plugin.client.spec.ts
 @@ -293,6 +293,21 @@ describe('catalog cache', () => {
@@ -173,10 +291,84 @@ index 2f8da20713..3ced361347 100644
 +    expect(payloads).toHaveLength(4)
 +  })
  })
- 
+
  describe('lexicon', () => {
+diff --git a/packages/skill/skill/package.json b/packages/skill/skill/package.json
+index 04fa4dc..9009881 100644
+--- a/packages/skill/skill/package.json
++++ b/packages/skill/skill/package.json
+@@ -22,6 +22,10 @@
+       "types": "./lib/types/invariant.d.ts",
+       "default": "./lib/invariant.js"
+     },
++    "./types": {
++      "types": "./lib/types/types.d.ts",
++      "default": "./lib/types/types.js"
++    },
+     "./src/*": "./src/*",
+     "./package.json": "./package.json"
+   },
+diff --git a/packages/skill/skill/src/index.ts b/packages/skill/skill/src/index.ts
+index 6191e01..915174f 100644
+--- a/packages/skill/skill/src/index.ts
++++ b/packages/skill/skill/src/index.ts
+@@ -17,6 +17,8 @@ import type { ScopeKey, ScopeLayer } from '@deepseek-ai/dsh-scope'
+ import z from '@deepseek-ai/schemastery'
+ import type Schema from '@deepseek-ai/schemastery'
+
++export type * from './types.ts'
++
+ const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
+ const DEFAULT_COLLECT_CACHE_ENTRIES = 128
+ const MAX_COLLECT_ATTEMPTS = 2
+@@ -286,16 +288,6 @@ declare module '@deepseek-ai/cordis' {
+     skills: SkillRegistry
+   }
+
+-  interface Events {
+-    /**
+-     * A skill provider, runtime contribution, or provider-backed catalog may
+-     * have changed. This is an unfiltered invalidation notification; consumers
+-     * refetch the catalog for their own lookup options. Listener failures are
+-     * contained and cannot veto the registry mutation.
+-     * @mode emit
+-     */
+-    'skills/change'(): void
+-  }
+ }
+
+ interface IndexedCandidate {
+diff --git a/packages/skill/skill/src/types.ts b/packages/skill/skill/src/types.ts
+new file mode 100644
+index 0000000..48eaf82
+--- /dev/null
++++ b/packages/skill/skill/src/types.ts
+@@ -0,0 +1,23 @@
++/**
++ * Client-safe type surface of the skill capability seam: the registry's Cordis
++ * invalidation event declaration. Types only — no runtime code, and nothing
++ * here reaches a Host-only symbol, so a Client compilation face reads exactly
++ * the signature the Host emits.
++ *
++ * @module @deepseek-ai/dsh-skill/types
++ */
++
++declare module '@deepseek-ai/cordis' {
++  interface Events {
++    /**
++     * A skill provider, runtime contribution, or provider-backed catalog may
++     * have changed. This is an unfiltered invalidation notification; consumers
++     * refetch the catalog for their own lookup options. Listener failures are
++     * contained and cannot veto the registry mutation.
++     * @mode emit
++     */
++    'skills/change'(): void
++  }
++}
++
++export {}
 diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml
-index 02e1555769..7fd82c053a 100644
+index 737a21e..5badc99 100644
 --- a/pnpm-lock.yaml
 +++ b/pnpm-lock.yaml
 @@ -899,6 +899,9 @@ importers:
@@ -189,35 +381,15 @@ index 02e1555769..7fd82c053a 100644
        '@deepseek-ai/dsh-typert-registry':
          specifier: workspace:^
          version: link:../../typert/registry
-@@ -13355,8 +13358,8 @@ packages:
-   mdn-data@2.27.1:
-     resolution: {integrity: sha512-9Yubnt3e8A0OKwxYSXyhLymGW4sCufcLG6VdiDdUGVkPhpqLxlvP5vl1983gQjJl3tqbrM731mjaZaP68AgosQ==}
- 
--  media-typer@1.1.0:
--    resolution: {integrity: sha512-aisnrDP4GNe06UcKFnV5bfMNPBUw4jsLGaWwWfnH3v02GnBuXX2MCVn5RbrWo0j3pczUilYblq7fQ7Nw2t5XKw==}
-+  media-typer@1.1.1:
-+    resolution: {integrity: sha512-yz3xRaG20c6/BOzvYoDaGtPmGscs7YivItZEEqe6GbwNfHuxu9YNmvnEkMzKldAGY4/80pRcQRZSEnhquk9XuQ==}
-     engines: {node: '>= 0.8'}
- 
-   merge-descriptors@2.0.0:
-@@ -18709,7 +18712,7 @@ snapshots:
- 
-   mdn-data@2.27.1: {}
- 
--  media-typer@1.1.0: {}
-+  media-typer@1.1.1: {}
- 
-   merge-descriptors@2.0.0: {}
- 
-@@ -19827,7 +19830,7 @@ snapshots:
-   type-is@2.1.0:
-     dependencies:
-       content-type: 2.0.0
--      media-typer: 1.1.0
-+      media-typer: 1.1.1
-       mime-types: 3.0.2
- 
-   typebox@1.1.38: {}
--- 
-2.54.0
-
+diff --git a/tsconfig.base.json b/tsconfig.base.json
+index 8d8d5e1..d077ce7 100644
+--- a/tsconfig.base.json
++++ b/tsconfig.base.json
+@@ -85,6 +85,7 @@
+       "@deepseek-ai/dsh-credentials/types": ["./packages/credentials/credentials/src/types.ts"],
+       "@deepseek-ai/dsh-authorization/types": ["./packages/credentials/authorization/src/types.ts"],
+       "@deepseek-ai/dsh-settings/types": ["./packages/settings/settings/src/types.ts"],
++      "@deepseek-ai/dsh-skill/types": ["./packages/skill/skill/src/types.ts"],
+       "@deepseek-ai/dsh-api-remotes/types": ["./packages/api/remotes/src/types.ts"],
+       "@deepseek-ai/dsh-api-remotes/invariant": ["./packages/api/remotes/src/invariant.ts"],
+       "@deepseek-ai/dsh-compaction/checkpoint": ["./packages/compaction/compaction/src/checkpoint.ts"],

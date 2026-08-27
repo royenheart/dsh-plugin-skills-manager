@@ -92,8 +92,8 @@ export class SkillManagerService extends Service {
       workspaces: Schema.dict(Schema.dict(Schema.boolean())),
       sessions: Schema.dict(Schema.dict(Schema.boolean())),
     })
-    // dsh rc.8+ serves every registered settings namespace to the Web
-    // settings plane; no opt-in or dsh patch is needed. Keep the options
+    // dsh-v0.1.1-rc.2 serves every registered settings namespace to the
+    // Web settings plane; no opt-in or dsh patch is needed. Keep the options
     // plain so the plugin typechecks against the published typings.
     const registerOptions = { applies: 'live' } as const
     this.settingsScope = this.ctx.settings.register(
