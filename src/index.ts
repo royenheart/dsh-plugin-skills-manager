@@ -7,14 +7,18 @@
  *   1. a `skills-manager` settings namespace holding ALL scopes' overrides
  *      (global / workspaces / sessions), so the browser reads and writes them
  *      through the existing settings transport;
- *   2. a skill provider that shadows disabled skills so they disappear from
- *      model-facing catalogs and human-facing invocations.
+ *   2. a skill provider on each agent-preset standing layer (same layer as
+ *      that preset's filesystem provider, rank 50) so disabled skills drop
+ *      out of the model catalog and human `/name` invocation;
+ *   3. a plugin HTTP list route the browser fetches (host `ctx.skills.list`
+ *      already exposes `source` and `{ cwd }`; no first-party RPC extension).
  */
 
+import type { IncomingMessage, ServerResponse } from 'node:http'
 import { Service, type Context } from '@deepseek-ai/cordis'
 import Schema from '@deepseek-ai/schemastery'
-import { settingsNamespace } from '@deepseek-ai/dsh-settings'
 import type { SkillCandidate, SkillDefinition, SkillProvider, SkillProviderControl } from '@deepseek-ai/dsh-skill'
+import { createScope } from '@deepseek-ai/dsh-scope'
 
 import {
   disabledSkillNames,
@@ -28,12 +32,22 @@ import {
   type SkillStateStoreData,
 } from './core/scope.ts'
 import { isManagedSource } from './core/skill-filter.ts'
+import { sessionIdOf } from './core/session-id.ts'
+import { shouldRebindStanding, staleStandingIds } from './core/standing-bind.ts'
+import {
+  parseSkillsListQuery,
+  SKILLS_ENDPOINT,
+  toSkillsListResponse,
+} from './core/skills-http.ts'
 import {
   fromStoreData,
   normalizeSection,
   SETTINGS_NAMESPACE,
   toStoreData,
 } from './core/settings-schema.ts'
+
+export { sessionIdOf } from './core/session-id.ts'
+export { SKILLS_ENDPOINT } from './core/skills-http.ts'
 
 /** Rank used by enforcement block candidates. Must beat the filesystem
  * provider's project/user ranks (100-500) so a block wins within one layer. */
@@ -58,6 +72,20 @@ export interface ResolvedSkillRow {
   readonly state: ResolvedSkillState
 }
 
+interface StandingBind {
+  readonly key: object
+  readonly dispose: () => void
+}
+
+interface AgentPresetsFace {
+  list(): Promise<readonly { id: string; broken?: string }[]>
+  standingKeyFor(id?: string): Promise<object>
+}
+
+interface WebServerFace {
+  register(route: { kind: 'exact'; path: string; handler: (req: IncomingMessage, res: ServerResponse) => void }): () => void
+}
+
 declare module '@deepseek-ai/cordis' {
   interface Context {
     skillManager: SkillManagerService
@@ -72,8 +100,10 @@ export class SkillManagerService extends Service {
 
   private store: SkillStateStoreData = toStoreData({})
   private readonly listeners = new Set<() => void>()
-  /** Registration-scoped invalidation control from the skill registry (bumps the catalog revision). */
-  private providerControl?: SkillProviderControl
+  /** Invalidation controls from every live standing (or global fallback) bind. */
+  private readonly providerControls = new Set<SkillProviderControl>()
+  private readonly standingBinds = new Map<string, StandingBind>()
+  private globalFallbackDispose: (() => void) | undefined
   private settingsScope?: {
     get(): unknown
     watch(cb: (next: unknown, prev: unknown) => void | Promise<void>): () => void
@@ -92,12 +122,11 @@ export class SkillManagerService extends Service {
       workspaces: Schema.dict(Schema.dict(Schema.boolean())),
       sessions: Schema.dict(Schema.dict(Schema.boolean())),
     })
-    // dsh rc.8+ serves every registered settings namespace to the Web
-    // settings plane; no opt-in or dsh patch is needed. Keep the options
-    // plain so the plugin typechecks against the published typings.
+    // dsh 0.1.2 serves every registered settings namespace to the Web
+    // settings plane; no opt-in or dsh patch is needed.
     const registerOptions = { applies: 'live' } as const
     this.settingsScope = this.ctx.settings.register(
-      settingsNamespace(SETTINGS_NAMESPACE),
+      SETTINGS_NAMESPACE,
       schema,
       registerOptions,
     )
@@ -106,24 +135,119 @@ export class SkillManagerService extends Service {
     const unwatch = this.settingsScope.watch(() => {
       this.syncFromSettings()
       this.emit()
+      void this.syncStandingBinds()
     })
     yield unwatch
 
-    const provider: SkillProvider = {
+    yield () => {
+      this.disposeAllBinds()
+    }
+
+    await this.syncStandingBinds()
+
+    const webServer = this.ctx.get('webServer') as WebServerFace | undefined
+    if (webServer !== undefined) {
+      const disposeRoute = webServer.register({
+        kind: 'exact',
+        path: SKILLS_ENDPOINT,
+        handler: (req, res) => { void this.handleSkillsHttp(req, res) },
+      })
+      yield disposeRoute
+    }
+  }
+
+  private makeProvider(): SkillProvider {
+    return {
       name: this.providerName,
       // The registry forwards the viewing scope to providers at runtime (the
       // `scope` field on the borrowed options object) even though the public
       // `SkillLookupOptions` type only names `cwd`/`signal`. For an agent the
-      // scope key IS the Agent, so `.id` is the session id — this is what makes
-      // session-scoped enforcement possible without a separate RPC.
+      // scope key IS the Agent, so `.id` is the session id.
       list: async (options) => this.listBlocks(options.cwd, sessionIdOf(options)),
       get: async (candidate) => this.blockDefinition(candidate),
     }
-    const unregister = this.ctx.skills.registerProvider((control) => {
-      this.providerControl = control
-      return provider
+  }
+
+  /**
+   * Register enforcement on every mountable preset's standing layer, and
+   * replace a bind when remount minted a new key object. Without agentPresets,
+   * fall back to the host global layer (useless on web — filesystem is nearer —
+   * but keeps headless/minimal compositions working).
+   */
+  async syncStandingBinds(): Promise<void> {
+    const presets = this.ctx.get('agentPresets') as AgentPresetsFace | undefined
+    if (presets === undefined) {
+      this.ensureGlobalFallback()
+      return
+    }
+    this.disposeGlobalFallback()
+
+    let roster: readonly { id: string; broken?: string }[]
+    try {
+      roster = await presets.list()
+    } catch (error) {
+      this.ctx.logger.warn('skills-manager: preset list failed', error)
+      this.ensureGlobalFallback()
+      return
+    }
+
+    const ids = roster.filter(preset => preset.broken === undefined).map(preset => preset.id)
+    for (const id of staleStandingIds([...this.standingBinds.keys()], ids)) {
+      this.standingBinds.get(id)?.dispose()
+      this.standingBinds.delete(id)
+    }
+
+    for (const id of ids) {
+      try {
+        const key = await presets.standingKeyFor(id)
+        const bound = this.standingBinds.get(id)
+        if (!shouldRebindStanding(bound?.key, key)) continue
+        bound?.dispose()
+        const minted = createScope(this.ctx, key)
+        const skills = minted.ctx.get('skills') as { registerProvider: (create: (control: SkillProviderControl) => SkillProvider) => () => void } | undefined
+        if (skills === undefined) {
+          await minted.dispose()
+          this.ctx.logger.warn(`skills-manager: no skills service on standing scope "${id}"`)
+          continue
+        }
+        const unregister = skills.registerProvider((control) => {
+          this.providerControls.add(control)
+          control.signal.addEventListener('abort', () => { this.providerControls.delete(control) }, { once: true })
+          return this.makeProvider()
+        })
+        this.standingBinds.set(id, {
+          key,
+          dispose: () => {
+            unregister()
+            void minted.dispose()
+          },
+        })
+      } catch (error) {
+        this.ctx.logger.warn(`skills-manager: standing bind failed for "${id}"`, error)
+      }
+    }
+
+    if (this.standingBinds.size === 0) this.ensureGlobalFallback()
+  }
+
+  private ensureGlobalFallback(): void {
+    if (this.globalFallbackDispose !== undefined) return
+    this.globalFallbackDispose = this.ctx.skills.registerProvider((control) => {
+      this.providerControls.add(control)
+      control.signal.addEventListener('abort', () => { this.providerControls.delete(control) }, { once: true })
+      return this.makeProvider()
     })
-    yield unregister
+  }
+
+  private disposeGlobalFallback(): void {
+    this.globalFallbackDispose?.()
+    this.globalFallbackDispose = undefined
+  }
+
+  private disposeAllBinds(): void {
+    for (const bind of this.standingBinds.values()) bind.dispose()
+    this.standingBinds.clear()
+    this.disposeGlobalFallback()
   }
 
   private syncFromSettings() {
@@ -165,7 +289,7 @@ export class SkillManagerService extends Service {
 
   /** Default preset's standing scope key, when a preset roster is mounted. */
   private async standingScope(): Promise<object | undefined> {
-    const presets = this.ctx.get('agentPresets') as { standingKeyFor(): Promise<object> } | undefined
+    const presets = this.ctx.get('agentPresets') as AgentPresetsFace | undefined
     if (presets === undefined) return undefined
     try {
       return await presets.standingKeyFor()
@@ -184,6 +308,7 @@ export class SkillManagerService extends Service {
    * global layer has no filesystem provider in web compositions).
    */
   async list(view: ScopeView = {}): Promise<ResolvedSkillRow[]> {
+    await this.syncStandingBinds()
     const scope = await this.standingScope()
     const summaries = await this.ctx.skills.list({ cwd: view.workspacePath, scope })
     const rows: ResolvedSkillRow[] = []
@@ -198,6 +323,23 @@ export class SkillManagerService extends Service {
     }
     rows.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
     return rows
+  }
+
+  /**
+   * Whether global/workspace disables won on the standing catalog for `view`.
+   * Session-only views return true once any standing bind is live.
+   */
+  async enforcementOk(view: ScopeView = {}): Promise<boolean> {
+    await this.syncStandingBinds()
+    if (this.standingBinds.size === 0 && this.globalFallbackDispose === undefined) return false
+    if (view.sessionId !== undefined && view.workspacePath === undefined) return this.standingBinds.size > 0
+    const scope = await this.standingScope()
+    const summaries = await this.ctx.skills.list({ cwd: view.workspacePath, scope })
+    const disabled = this.disabledNamesFor(view.workspacePath, view.sessionId)
+    return disabled.every((name) => {
+      const summary = summaries.find(entry => entry.name === name)
+      return summary === undefined || summary.invocation.modelInvocable === false
+    })
   }
 
   /** Resolve one skill's effective state for a view. */
@@ -240,11 +382,15 @@ export class SkillManagerService extends Service {
   }
 
   private emit() {
-    // Invalidate the skill registry's completed catalogs so an override takes
-    // effect on the next agent step: the registry caches by (cwd, scope chain,
-    // revision) and only an invalidation bumps that revision, so without this a
-    // toggle would stay stale until an unrelated change.
-    this.providerControl?.invalidate()
+    // Invalidate every live registration so the next agent step rebuilds the
+    // catalog. The registry caches by (cwd, scope chain, revision).
+    for (const control of this.providerControls) {
+      try {
+        control.invalidate()
+      } catch (error) {
+        this.ctx.logger.warn('skills-manager: invalidate failed', error)
+      }
+    }
     for (const listener of [...this.listeners]) {
       try {
         listener()
@@ -253,22 +399,31 @@ export class SkillManagerService extends Service {
       }
     }
   }
-}
 
-/**
- * Read the viewing session id out of a provider lookup's borrowed options.
- * Patched dsh (patches/0004) forwards the addressed session as an
- * informational `sessionId` field, which is authoritative for cold-session
- * listings where `scope` is only the preset's standing key. Live-agent
- * lookups still fall back to `scope.id`: for an agent the scope key is the
- * Agent itself, whose `id` is the SessionId. Non-agent views without either
- * resolve to undefined → workspace/global only.
- */
-export function sessionIdOf(options: unknown): string | undefined {
-  const sessionId = (options as { sessionId?: unknown } | undefined)?.sessionId
-  if (typeof sessionId === 'string' && sessionId !== '') return sessionId
-  const scope = (options as { scope?: unknown } | undefined)?.scope as { id?: unknown } | undefined
-  return typeof scope?.id === 'string' ? scope.id : undefined
+  private async handleSkillsHttp(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      res.writeHead(405, { 'content-type': 'application/json; charset=utf-8' })
+      res.end(JSON.stringify({ ok: false, error: 'method not allowed' }))
+      return
+    }
+    const url = new URL(req.url ?? '/', 'http://dsh.internal')
+    const view = parseSkillsListQuery(url.search)
+    try {
+      const skills = await this.list(view)
+      const enforcementOk = await this.enforcementOk(view)
+      const body = toSkillsListResponse(skills, enforcementOk)
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' })
+      if (req.method === 'HEAD') {
+        res.end()
+        return
+      }
+      res.end(JSON.stringify(body))
+    } catch (error) {
+      this.ctx.logger.warn('skills-manager: list route failed', error)
+      res.writeHead(500, { 'content-type': 'application/json; charset=utf-8' })
+      res.end(JSON.stringify({ ok: false, error: 'list failed' }))
+    }
+  }
 }
 
 export default SkillManagerService

@@ -53,7 +53,7 @@ export const en: Record<SkillManagerKey, string> = {
   'hint.default-enabled': 'Enabled by default',
 
   'compat.settings': 'This deepseek-harness build does not serve the skills-manager settings namespace, so skill overrides cannot be saved; make sure the skills-manager host plugin is installed and the deployment mounts a settings provider.',
-  'compat.source': 'This deepseek-harness build does not implement the skill.list source label path, so global and workspace skills cannot be distinguished; all discovered skills are listed instead. Apply the matching deepseek-harness patch from this plugin\'s patches/ directory and reload.',
-  'compat.cwd': 'This deepseek-harness build does not implement the workspace-directory skill listing path, so workspace discovery is degraded. Apply the matching deepseek-harness patch from this plugin\'s patches/ directory and reload.',
-  'compat.deny': 'This deepseek-harness build does not fully implement the disabled-skill enforcement path in the host skill registry, so disabled skills may remain visible to the model or user invocation. Apply the matching deepseek-harness patch from this plugin\'s patches/ directory and reload.',
+  'compat.source': 'This listing has no source labels, so global and workspace skills cannot be distinguished; all discovered skills are listed. Confirm the skills-manager host plugin is installed (the panel list uses its HTTP route) and reload.',
+  'compat.cwd': 'Skills cannot be listed by workspace directory, so workspace discovery is degraded. Confirm the skills-manager host plugin is installed, or that a session already exists under this workspace.',
+  'compat.deny': 'The host skill catalog still exposes a disabled skill to the model or to user invocation. Restart dsh so skills-manager can attach enforcement on each preset standing layer; if this persists, check the host log for standing-bind failures.',
 }

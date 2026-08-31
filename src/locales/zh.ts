@@ -53,7 +53,7 @@ export const zh: Record<SkillManagerKey, string> = {
   'hint.default-enabled': '默认启用',
 
   'compat.settings': '当前 deepseek-harness 未提供 skills-manager 设置命名空间，技能覆盖无法保存；请确认 skills-manager 宿主插件已安装，且部署挂载了 settings 提供方。',
-  'compat.source': '当前 deepseek-harness 未实现「技能清单返回来源标签」路径，面板无法区分全局与工作区技能，已降级为列出当前全部技能；请应用本插件 patches/ 目录中对应的 deepseek-harness 补丁后重新加载。',
-  'compat.cwd': '当前 deepseek-harness 未实现「按工作区目录列出技能」路径，工作区技能发现已降级；请应用本插件 patches/ 目录中对应的 deepseek-harness 补丁后重新加载。',
-  'compat.deny': '当前 deepseek-harness 未完整实现「禁用技能在宿主注册表中的强制」路径，被禁用的技能可能仍对模型或用户调用可见；请应用本插件 patches/ 目录中对应的 deepseek-harness 补丁后重新加载。',
+  'compat.source': '当前清单没有来源标签，面板无法区分全局与工作区技能，已降级为列出当前全部技能。请确认 skills-manager 宿主插件已安装（清单走插件 HTTP），然后重新加载。',
+  'compat.cwd': '无法按工作区目录列出技能，工作区发现已降级。请确认 skills-manager 宿主插件已安装，或该工作区下已有会话。',
+  'compat.deny': '宿主技能目录仍对模型或用户暴露已禁用的技能。请重启 dsh 以便 skills-manager 把强制挂到每个 preset 的 standing 层；若仍出现，查看宿主日志中的 standing bind 失败。',
 }

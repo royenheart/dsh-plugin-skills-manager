@@ -1,22 +1,28 @@
-From 140d9563891dc8a9b01a64ae52ca529988b562fc Mon Sep 17 00:00:00 2001
+From d8e1515e9a2cc4d60979f1680c77bab6559bb4f2 Mon Sep 17 00:00:00 2001
 From: royenheart <royenheart@outlook.com>
-Date: Fri, 14 Aug 2026 17:48:26 +0800
-Subject: [PATCH] feat: add sidebar workspaces.entry
+Date: Mon, 31 Aug 2026 13:29:26 +0800
+Subject: [PATCH 1/2] feat: add sidebar workspaces.entry
 
+Declare a generic per-workspace list slot and project those rows between
+Rename and Delete on the workspace overflow menu so feature plugins can
+add entries without a first-party menu fork.
+
+Co-authored-by: Cursor <cursoragent@cursor.com>
 ---
  packages/client/ui-slots/src/index.ts         |  8 +++--
- .../src/client/WorkspaceBrowser.tsx           | 30 ++++++++++++++++++-
  .../ui-workspace/src/client/contract/slots.ts | 25 +++++++++++++++-
- .../client/ui-workspace/src/client/index.ts   | 21 +++++++++++--
+ .../client/ui-workspace/src/client/index.ts   | 24 ++++++++++++---
  .../ui-workspace/src/client/rows/Rows.tsx     | 28 ++++++++++++-----
+ .../src/client/rows/WorkspaceBrowser.tsx      | 30 ++++++++++++++++++-
+ .../ui-workspace/tests/apply.client.spec.ts   |  2 ++
  .../tests/workspace-browser.client.spec.tsx   |  1 +
- 6 files changed, 98 insertions(+), 15 deletions(-)
+ 7 files changed, 102 insertions(+), 16 deletions(-)
 
 diff --git a/packages/client/ui-slots/src/index.ts b/packages/client/ui-slots/src/index.ts
-index 00e2eaa..c61a1f8 100644
+index 6d63eb64a2..d92f39501d 100644
 --- a/packages/client/ui-slots/src/index.ts
 +++ b/packages/client/ui-slots/src/index.ts
-@@ -475,7 +475,7 @@ export type SlotLabel = string | (() => string)
+@@ -473,7 +473,7 @@ export type SlotLabel = string | (() => string)
  
  /**
   * Kind shape fields carried in register options (keyed dispatch key; list
@@ -25,7 +31,7 @@ index 00e2eaa..c61a1f8 100644
   */
  export type KindOptions<
    K extends keyof SlotMap & string,
-@@ -491,6 +491,8 @@ export type KindOptions<
+@@ -489,6 +489,8 @@ export type KindOptions<
        id: string
        order?: number
        label?: SlotLabel
@@ -34,7 +40,7 @@ index 00e2eaa..c61a1f8 100644
        /** Cell shadowing rank (ascending, default 0, lowest renders; same id + same priority throws — see {@link SlotCore.register}). */
        priority?: number
      }
-@@ -556,7 +558,7 @@ type BaseOptions<
+@@ -554,7 +556,7 @@ type BaseOptions<
   */
  export interface StoredEntry {
    component: unknown
@@ -43,7 +49,7 @@ index 00e2eaa..c61a1f8 100644
    /** Chain routing selector (type-erased like `inject`; present exactly on chain-slot entries). */
    select?: ((owner: never) => unknown) | undefined
    /** Registrant business face; positional params derive from the declaration (sessionId?, actions?). */
-@@ -594,6 +596,7 @@ interface ErasedOptions {
+@@ -592,6 +594,7 @@ interface ErasedOptions {
    id?: string | undefined
    order?: number | undefined
    label?: SlotLabel | undefined
@@ -51,7 +57,7 @@ index 00e2eaa..c61a1f8 100644
    select?: ((owner: never) => unknown) | undefined
    priority?: number | undefined
    children?: Record<string, SlotSpec<SlotEntryDef>> | undefined
-@@ -849,6 +852,7 @@ export class SlotCore {
+@@ -847,6 +850,7 @@ export class SlotCore {
          ...(options.id !== undefined ? { id: options.id } : {}),
          ...(options.order !== undefined ? { order: options.order } : {}),
          ...(options.label !== undefined ? { label: options.label } : {}),
@@ -59,102 +65,8 @@ index 00e2eaa..c61a1f8 100644
          ...(options.priority !== undefined ? { priority: options.priority } : {}),
        },
        ...(options.select !== undefined ? { select: options.select } : {}),
-diff --git a/packages/client/ui-workspace/src/client/WorkspaceBrowser.tsx b/packages/client/ui-workspace/src/client/WorkspaceBrowser.tsx
-index 9681f67..203fce8 100644
---- a/packages/client/ui-workspace/src/client/WorkspaceBrowser.tsx
-+++ b/packages/client/ui-workspace/src/client/WorkspaceBrowser.tsx
-@@ -18,7 +18,7 @@ import {
- import type {
-   SessionId, SessionListState, SessionSearchResultItem, WorkspaceId, WorkspaceView,
- } from '@deepseek-ai/dsh-client-runtime/client'
--import type { WorkspaceBrowserProps } from './contract/slots.ts'
-+import type { WorkspaceBrowserProps, WorkspaceEntryItem } from './contract/slots.ts'
- import type { SessionNode, SessionOrderBy } from './tree.ts'
- import { deriveFlat, deriveGroups, deriveSearchResults, UNGROUPED_KEY } from './tree.ts'
- import { ProjectRowItem, SearchResultItem, SessionNodeItem } from './rows/Rows.tsx'
-@@ -245,6 +245,10 @@ type SessionTreeProps = Pick<
-   onSessionArchive: (sessionId: SessionNode['id']) => void
-   /** Session order behavior: fixed after edits, or additionally promoted by user activity. */
-   orderBy: SessionOrderBy
-+  /** Projected per-workspace menu entries (resolved label + id, optional leading icon). */
-+  entryItems: readonly WorkspaceEntryItem[]
-+  /** Open a per-workspace entry (id from entryItems) for a workspace path. */
-+  openWorkspaceEntry: (workspacePath: string, id: string) => void
- }
- 
- /** The scrolling session tree; unmounting drops the sessions subscription and expand-all state. */
-@@ -254,6 +258,7 @@ function SessionTree({
-   insertWorkspaceBefore, insertSessionBefore, orderBy,
-   groupExpansion, setGroupExpanded,
-   sessionOrderByAccount, sessionUpdatedAtByAccount, syncSessionOrderAccount, setSessionOrder, home, t,
-+  entryItems, openWorkspaceEntry,
- }: SessionTreeProps) {
-   const list = useSessions(s => s)
-   const current = list.current
-@@ -479,6 +484,10 @@ function SessionTree({
-                       if (group.workspaceId !== undefined) onDeleteRequest(group.workspaceId, group.label)
-                     },
-                   }}
-+                extraMenuItems={entryItems}
-+                onEntrySelect={(id) => {
-+                  if (group.cwd !== undefined) openWorkspaceEntry(group.cwd, id)
-+                }}
-               />
-               {(expandedSessionGroups.includes(group.key)
-                 ? group.sessions
-@@ -763,10 +772,12 @@ export function WorkspaceBrowser({
-   useDirectoryFlow,
-   useHostDescription,
-   renderSlot,
-+  workspaceEntryItems,
-   t,
- }: WorkspaceBrowserProps) {
-   const home = useHostDescription(description => description?.home)
-   const workspaces = useWorkspaces(state => state.items)
-+  const entryItems = workspaceEntryItems()
-   const workspacePhase = useWorkspaces(state => state.phase)
-   const archivedSessionIds = useWorkspaces(state => state.archivedSessionIds)
-   // Live occupancy of this surface's directory-flow hole (the same source the
-@@ -953,6 +964,12 @@ export function WorkspaceBrowser({
-   const [deleting, setDeleting] = useState(false)
-   const [deleteCommittedId, setDeleteCommittedId] = useState<WorkspaceId | null>(null)
-   const [deleteError, setDeleteError] = useState<string | null>(null)
-+  const [entryTarget, setEntryTarget] = useState<{ workspacePath: string; entryId: string; title: string } | null>(null)
-+  const openWorkspaceEntry = (workspacePath: string, id: string) => {
-+    const item = entryItems.find(entry => entry.id === id)
-+    if (item === undefined) return
-+    setEntryTarget({ workspacePath, entryId: id, title: item.label })
-+  }
-   useEffect(() => {
-     if (deleteCommittedId === null
-       || workspaces.some(workspace => workspace.workspaceId === deleteCommittedId)) return
-@@ -1164,6 +1181,8 @@ export function WorkspaceBrowser({
-                 orderBy={orderBy}
-                 home={home}
-                 t={t}
-+                entryItems={entryItems}
-+                openWorkspaceEntry={openWorkspaceEntry}
-                 onRenameRequest={(workspaceId, currentTitle) => {
-                   setRenameTarget({ workspaceId, currentTitle })
-                   setRenameDraft(currentTitle)
-@@ -1268,6 +1287,15 @@ export function WorkspaceBrowser({
-         {deleting && <div className={css.deleteStatus} role="status">{t('delete.pending')}</div>}
-         {deleteError !== null && <div className={css.renameError} role="alert">{deleteError}</div>}
-       </Modal>
-+
-+      <Modal
-+        open={entryTarget !== null}
-+        onClose={() => { setEntryTarget(null) }}
-+        closeLabel={t('close')}
-+        title={entryTarget?.title ?? ''}
-+      >
-+        {entryTarget !== null && renderSlot('sidebar.workspaces.entry', { workspacePath: entryTarget.workspacePath }, { only: entryTarget.entryId })}
-+      </Modal>
-     </div>
-   )
- }
 diff --git a/packages/client/ui-workspace/src/client/contract/slots.ts b/packages/client/ui-workspace/src/client/contract/slots.ts
-index bdd8505..85ecde0 100644
+index df17251c38..b80f9ad53e 100644
 --- a/packages/client/ui-workspace/src/client/contract/slots.ts
 +++ b/packages/client/ui-workspace/src/client/contract/slots.ts
 @@ -22,6 +22,7 @@
@@ -162,11 +74,11 @@ index bdd8505..85ecde0 100644
   * contract and the same occupant.
   */
 +import type { ReactNode } from 'react'
- import type { HostDescriptionSource } from '@deepseek-ai/dsh-client-connection/client'
  import type { HostObservable, PropsHooks, PropsLocale, PropsRenderSlots, PropsRuntime, PropsStore } from '@deepseek-ai/dsh-client-ui-slots'
  // Type-only: pull the owner SlotMap merges into programs that resolve the
-@@ -33,6 +34,24 @@ import type {
- } from '@deepseek-ai/dsh-client-runtime/client'
+ // runtime shares below.
+@@ -33,6 +34,24 @@ import type { WorkspaceId, WorkspaceView } from '@deepseek-ai/dsh-api-workspace-
+ import type { SessionId } from '@deepseek-ai/dsh-session/types'
  import type { createWorkspaceViewStore } from '../stores.ts'
  
 +/**
@@ -199,7 +111,7 @@ index bdd8505..85ecde0 100644
    }
  }
  
-@@ -137,12 +158,14 @@ export type WorkspaceBrowserInjected = {
+@@ -142,12 +163,14 @@ export type WorkspaceBrowserInjected = {
    insertSessionBefore: (workspaceId: WorkspaceId, sessionId: SessionId, beforeSessionId?: SessionId) => Promise<void>
    /** Adopt a picked host directory as a real Workspace before targeting a Session. */
    createWorkspace: (input: { path: string }) => Promise<WorkspaceView>
@@ -216,27 +128,41 @@ index bdd8505..85ecde0 100644
    & Omit<WorkspaceBrowserInjected, 'hooks'>
    & PropsHooks<WorkspaceBrowserInjected['hooks']>
 diff --git a/packages/client/ui-workspace/src/client/index.ts b/packages/client/ui-workspace/src/client/index.ts
-index 93269c2..2334053 100644
+index 7c8e1108dc..169d3bf1f2 100644
 --- a/packages/client/ui-workspace/src/client/index.ts
 +++ b/packages/client/ui-workspace/src/client/index.ts
-@@ -9,11 +9,11 @@
-  * packages/client/AGENTS.md.
-  */
- import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client'
--import type { HostObservable } from '@deepseek-ai/dsh-client-ui-slots'
-+import { resolveSlotLabel, type HostObservable } from '@deepseek-ai/dsh-client-ui-slots'
- import type { ClientContext } from '@deepseek-ai/dsh-client-runtime/client'
- // Type-only: pulls the locale plugin's Context merge (ctx.locale).
- import type {} from '@deepseek-ai/dsh-client-locale/client'
+@@ -12,7 +12,7 @@ import type { Context } from '@deepseek-ai/cordis'
+ import type { RemoteHostFacts } from '@deepseek-ai/dsh-api-remotes/client'
+ import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
+ import type { IWorkspaces, WorkspaceSnapshot } from '@deepseek-ai/dsh-api-workspace-controller/client'
+-import type { HostObservable, SnapshotSelectorHook } from '@deepseek-ai/dsh-client-ui-slots'
++import { resolveSlotLabel, type HostObservable, type SnapshotSelectorHook } from '@deepseek-ai/dsh-client-ui-slots'
+ // Type-only: pulls the Controller service merges.
+ import type {} from '@deepseek-ai/dsh-api-session-controller/client'
+ import type {} from '@deepseek-ai/dsh-api-workspace-controller/client'
+@@ -22,7 +22,7 @@ import type {} from '@deepseek-ai/dsh-client-locale/client'
+ import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
+ // Type-only: pulls the Session root standard-hook merge.
+ import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 -import type { WorkspaceBrowserInjected, WorkspacePickerInjected } from './contract/slots.ts'
 +import type { WorkspaceBrowserInjected, WorkspaceEntryItem, WorkspacePickerInjected } from './contract/slots.ts'
+ import { UiWorkspaceService } from './navigation.ts'
  import { createWorkspaceViewStore } from './stores.ts'
- import { WorkspaceBrowser } from './WorkspaceBrowser.tsx'
- import { WorkspacePicker } from './WorkspacePicker.tsx'
-@@ -102,6 +102,18 @@ export function apply(ctx: ClientContext): void {
-       await ctx.workspaces.insertSessionBefore(workspaceId, sessionId, beforeSessionId)
+ import { WorkspaceBrowser } from './rows/WorkspaceBrowser.tsx'
+@@ -32,7 +32,8 @@ import { en, zh, type WorkspaceKey } from './locales.ts'
+ export type { UiWorkspace } from './navigation.ts'
+ export type {
+   DirectoryFlowOwnerProps, DirectoryFlowSlotName, DirectoryPickingHooks, DirectoryPickingInjected,
+-  WorkspaceBrowserInjected, WorkspaceBrowserProps, WorkspacePickerInjected, WorkspacePickerProps,
++  WorkspaceBrowserInjected, WorkspaceBrowserProps, WorkspaceEntryItem, WorkspaceEntryOwnerProps,
++  WorkspacePickerInjected, WorkspacePickerProps,
+ } from './contract/slots.ts'
+ export type { WorkspaceKey } from './locales.ts'
+ 
+@@ -127,6 +128,18 @@ export function apply(ctx: Context): void {
+       await workspaces.insertSessionBefore(workspaceId, sessionId, beforeSessionId)
      },
-     createWorkspace: input => ctx.workspaces.create(input),
+     createWorkspace: input => workspaces.create(input),
 +    workspaceEntryItems: () => {
 +      const items: WorkspaceEntryItem[] = []
 +      for (const entry of ctx.slots.entries('sidebar.workspaces.entry')) {
@@ -249,10 +175,10 @@ index 93269c2..2334053 100644
 +      }
 +      return items
 +    },
-     hooks: { directoryFlow: browserFlowSource, hostDescription },
+     hooks: { directoryFlow: browserFlowSource, hostInfo },
    })
    const pickerInjected = (): WorkspacePickerInjected => ({
-@@ -113,7 +125,10 @@ export function apply(ctx: ClientContext): void {
+@@ -138,7 +151,10 @@ export function apply(ctx: Context): void {
    ctx.slots.inject('sidebar.workspaces', () => ctx.slots.register(
      {
        name: 'sidebar.workspaces',
@@ -265,18 +191,18 @@ index 93269c2..2334053 100644
        inject: browserInjected,
        locale: NS,
 diff --git a/packages/client/ui-workspace/src/client/rows/Rows.tsx b/packages/client/ui-workspace/src/client/rows/Rows.tsx
-index d2d121f..cea70d8 100644
+index 0f917100ff..2f219a27b6 100644
 --- a/packages/client/ui-workspace/src/client/rows/Rows.tsx
 +++ b/packages/client/ui-workspace/src/client/rows/Rows.tsx
-@@ -14,7 +14,7 @@ import {
+@@ -15,7 +15,7 @@ import {
  } from '@deepseek-ai/dsh-client-ui-primitives'
  import type { StateDotState } from '@deepseek-ai/dsh-client-ui-primitives'
- import { abbreviateHomePath } from '@deepseek-ai/dsh-client-runtime/client'
+ import { abbreviateHomePath } from '@deepseek-ai/dsh-util-workspace-path'
 -import type { WorkspaceBrowserProps } from '../contract/slots.ts'
 +import type { WorkspaceBrowserProps, WorkspaceEntryItem } from '../contract/slots.ts'
  import type { GroupNode, SearchResultNode, SessionNode } from '../tree.ts'
- import { relativeTime } from '../tree.ts'
  import css from './Rows.module.css'
+ 
 @@ -109,7 +109,7 @@ function rowHalf(e: { clientY: number; currentTarget: HTMLElement }): 'before' |
   * @param props.t - the browser root's locale seat.
   * @returns the row element.
@@ -315,7 +241,7 @@ index d2d121f..cea70d8 100644
                setMenuOpen(false)
 -              // Unknown ids leave before the dispatch: a future menu row must
 -              // not inherit the destructive branch as an else fallback.
--              /* v8 ignore next -- workspaceMenuItems carries exactly these two rows today. */
+-              /* v8 ignore next -- Menu can emit only the rename and delete rows supplied above. */
 -              if (id !== 'rename' && id !== 'delete') return
 -              if (id === 'rename') actions.rename()
 -              else actions.delete()
@@ -331,17 +257,128 @@ index d2d121f..cea70d8 100644
              }}
              portal
              closeOnPointerLeave
+diff --git a/packages/client/ui-workspace/src/client/rows/WorkspaceBrowser.tsx b/packages/client/ui-workspace/src/client/rows/WorkspaceBrowser.tsx
+index 9d9dd376e4..b752a87cb0 100644
+--- a/packages/client/ui-workspace/src/client/rows/WorkspaceBrowser.tsx
++++ b/packages/client/ui-workspace/src/client/rows/WorkspaceBrowser.tsx
+@@ -20,7 +20,7 @@ import type {
+ } from '@deepseek-ai/dsh-api-session-controller/client'
+ import type { WorkspaceId, WorkspaceView } from '@deepseek-ai/dsh-api-workspace-controller/client'
+ import type { SessionId } from '@deepseek-ai/dsh-session/types'
+-import type { WorkspaceBrowserProps } from '../contract/slots.ts'
++import type { WorkspaceBrowserProps, WorkspaceEntryItem } from '../contract/slots.ts'
+ import type { SessionNode, SessionOrderBy } from '../tree.ts'
+ import { deriveFlat, deriveGroups, deriveSearchResults, UNGROUPED_KEY } from '../tree.ts'
+ import { ProjectRowItem, SearchResultItem, SessionNodeItem } from './Rows.tsx'
+@@ -262,6 +262,10 @@ type SessionTreeProps = Pick<
+   onSessionArchive: (sessionId: SessionNode['id']) => void
+   /** Session order behavior: fixed after edits, or additionally promoted by user activity. */
+   orderBy: SessionOrderBy
++  /** Projected per-workspace menu entries (resolved label + id, optional leading icon). */
++  entryItems: readonly WorkspaceEntryItem[]
++  /** Open a per-workspace entry (id from entryItems) for a workspace path. */
++  openWorkspaceEntry: (workspacePath: string, id: string) => void
+ }
+ 
+ /** The scrolling session tree; unmounting drops the sessions subscription and expand-all state. */
+@@ -271,6 +275,7 @@ function SessionTree({
+   insertWorkspaceBefore, insertSessionBefore, orderBy,
+   groupExpansion, setGroupExpanded,
+   sessionOrderByAccount, sessionUpdatedAtByAccount, syncSessionOrderAccount, setSessionOrder, home, t,
++  entryItems, openWorkspaceEntry,
+ }: SessionTreeProps) {
+   const list = useSessions(s => s)
+   const pendingInteractions = useSessionPendingInteraction(s => s)
+@@ -524,6 +529,10 @@ function SessionTree({
+                       if (group.workspaceId !== undefined) onDeleteRequest(group.workspaceId, group.label)
+                     },
+                   }}
++                extraMenuItems={entryItems}
++                onEntrySelect={(id) => {
++                  if (group.cwd !== undefined) openWorkspaceEntry(group.cwd, id)
++                }}
+               />
+               {(sessionsExpanded
+                 ? group.sessions
+@@ -822,10 +831,12 @@ export function WorkspaceBrowser({
+   useDirectoryFlow,
+   useHostInfo,
+   renderSlot,
++  workspaceEntryItems,
+   t,
+ }: WorkspaceBrowserProps) {
+   const home = useHostInfo(info => info.home)
+   const workspaces = useWorkspaces(state => state.items)
++  const entryItems = workspaceEntryItems()
+   const workspacePhase = useWorkspaces(state => state.phase)
+   const archivedSessionIds = useWorkspaces(state => state.archivedSessionIds)
+   // Live occupancy of this surface's directory-flow hole (the same source the
+@@ -1035,6 +1046,12 @@ export function WorkspaceBrowser({
+   // Delete dialog is separate from the row so a successful removal can
+   // unmount that row without tearing down the in-flight confirmation state.
+   const [deleteTarget, setDeleteTarget] = useState<{ workspaceId: WorkspaceId; title: string } | null>(null)
++  const [entryTarget, setEntryTarget] = useState<{ workspacePath: string; entryId: string; title: string } | null>(null)
++  const openWorkspaceEntry = (workspacePath: string, id: string) => {
++    const item = entryItems.find(entry => entry.id === id)
++    if (item === undefined) return
++    setEntryTarget({ workspacePath, entryId: id, title: item.label })
++  }
+   const [deleting, setDeleting] = useState(false)
+   const [deleteCommittedId, setDeleteCommittedId] = useState<WorkspaceId | null>(null)
+   const [deleteError, setDeleteError] = useState<string | null>(null)
+@@ -1252,6 +1269,8 @@ export function WorkspaceBrowser({
+                 orderBy={orderBy}
+                 home={home}
+                 t={t}
++                entryItems={entryItems}
++                openWorkspaceEntry={openWorkspaceEntry}
+                 onRenameRequest={(workspaceId, currentTitle) => {
+                   setRenameTarget({ workspaceId, currentTitle })
+                   setRenameDraft(currentTitle)
+@@ -1356,6 +1375,15 @@ export function WorkspaceBrowser({
+         {deleting && <div className={css.deleteStatus} role="status">{t('delete.pending')}</div>}
+         {deleteError !== null && <div className={css.renameError} role="alert">{deleteError}</div>}
+       </Modal>
++
++      <Modal
++        open={entryTarget !== null}
++        onClose={() => { setEntryTarget(null) }}
++        closeLabel={t('close')}
++        title={entryTarget?.title ?? ''}
++      >
++        {entryTarget !== null && renderSlot('sidebar.workspaces.entry', { workspacePath: entryTarget.workspacePath }, { only: entryTarget.entryId })}
++      </Modal>
+     </div>
+   )
+ }
+diff --git a/packages/client/ui-workspace/tests/apply.client.spec.ts b/packages/client/ui-workspace/tests/apply.client.spec.ts
+index acc4b1cbc8..f3d9038977 100644
+--- a/packages/client/ui-workspace/tests/apply.client.spec.ts
++++ b/packages/client/ui-workspace/tests/apply.client.spec.ts
+@@ -154,10 +154,12 @@ describe('ui-workspace apply', () => {
+     await b.ctx.plugin({ inject: [...inject], apply }).await()
+     // Registration declared the child holes (declaration = render authorization).
+     expect(b.slots.spec('sidebar.workspaces.directoryFlow')).toMatchObject({ kind: 'single' })
++    expect(b.slots.spec('sidebar.workspaces.entry')).toMatchObject({ kind: 'list' })
+     expect(b.slots.spec('conversation.hero.workspace.directoryFlow')).toMatchObject({ kind: 'single' })
+ 
+     const browser = (b.slots.entries('sidebar.workspaces')[0]!.inject as () => WorkspaceBrowserInjected)()
+     const picker = (b.slots.entries('conversation.hero.workspace')[0]!.inject as () => WorkspacePickerInjected)()
++    expect(browser.workspaceEntryItems()).toEqual([])
+     expect(browser.hooks.directoryFlow.getSnapshot()).toBe(false)
+     expect(browser.hooks.hostInfo.getSnapshot()).toMatchObject({ home: undefined })
+     expect(picker.hooks.directoryFlow.getSnapshot()).toBe(false)
 diff --git a/packages/client/ui-workspace/tests/workspace-browser.client.spec.tsx b/packages/client/ui-workspace/tests/workspace-browser.client.spec.tsx
-index 9b5875d..71fb394 100644
+index 8ee31d37c9..1936ae9a4a 100644
 --- a/packages/client/ui-workspace/tests/workspace-browser.client.spec.tsx
 +++ b/packages/client/ui-workspace/tests/workspace-browser.client.spec.tsx
-@@ -79,6 +79,7 @@ function mount(overrides: Partial<WorkspaceBrowserProps> = {}) {
+@@ -83,6 +83,7 @@ function mount(overrides: Partial<WorkspaceBrowserProps> = {}) {
      insertWorkspaceBefore: vi.fn(async () => {}),
      insertSessionBefore: vi.fn(async () => {}),
      createWorkspace: vi.fn(async () => workspace('created', [])),
 +    workspaceEntryItems: () => [],
      useDirectoryFlow: bindSnapshotSelector({ getSnapshot: () => true, subscribe: () => () => {} }),
-     useHostDescription: selector => selector(undefined),
+     useHostInfo: selector => selector({ home: undefined, isLoopback: true }),
      renderSlot: ((_name: string, owner: { open: boolean }) => (owner.open ? <div data-testid="directory-flow" /> : null)) as never,
 -- 
 2.54.0

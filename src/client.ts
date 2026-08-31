@@ -1,17 +1,17 @@
 /**
  * Client (browser) half of the skills-manager plugin.
  *
- * Data flow (no custom RPC — reuses existing wire surfaces):
+ * Data flow (no custom Typert Remote):
  *   - OVERRIDES: `ctx.settingsScope.bind({ namespace: 'skills-manager' })`, the
  *     same settings transport every preference row uses;
- *   - SKILL LIST: `ctx.connection.api.skills.list({ sessionId | cwd })`, the
- *     same read-only catalog the `/`-trigger skill picker uses.
+ *   - SKILL LIST: GET the plugin HTTP route (host `ctx.skills.list` already
+ *     has `source` and `{ cwd }`). Falls back to first-party `skill.list` when
+ *     that route is missing.
  *
- * The four dsh patches under ../patches are required for the full surface, but
- * the plugin probes each seam at runtime and degrades per-feature when a patch
- * is absent: `skill.list` without source/cwd, and cross-layer deny. Missing
- * capabilities surface through dsh's native transient Toast plus an inline
- * panel banner — neither blocks the rest of the plugin.
+ * Two dsh patches remain for UX only (workspace overflow + `/` picker
+ * freshness). Enforcement lives on each preset standing layer and does not
+ * need a registry merge patch. Missing capabilities surface through dsh's
+ * native transient Toast plus an inline panel banner.
  *
  * Surfaces:
  *   - `settings.section` page for GLOBAL skill settings and a workspace tab
@@ -40,6 +40,7 @@ import type { SkillManagerKey } from './locales/keys.ts'
 import { normalizeSection, resetScopeInSection, setOverrideInSection, setOverridesInSection, SETTINGS_NAMESPACE, toStoreData, type SkillsManagerSection } from './core/settings-schema.ts'
 import { resolveSkillState, type ScopeKind } from './core/scope.ts'
 import { isGlobalSource, isManagedSource } from './core/skill-filter.ts'
+import { SKILLS_ENDPOINT, type SkillsListResponse } from './core/skills-http.ts'
 
 // Merge the skills-manager namespace into the locale key map so
 // `ctx.locale.register('skills-manager', ...)` type-checks.
@@ -83,8 +84,8 @@ interface SkillEntry {
   readonly name: string
   readonly description: string
   readonly whenToUse?: string
-  readonly modelInvocable: boolean
-  /** Present only when the dsh skill.list source patch (patches/0002) is applied. */
+  readonly modelInvocable?: boolean
+  /** Present on the plugin HTTP list and on a patched first-party skill.list. */
   readonly source?: string
 }
 
@@ -108,6 +109,28 @@ interface WorkspaceItem {
   readonly workspaceId: string
   readonly path: string
   readonly title: string
+}
+
+/** Load the management list from the plugin HTTP route. Undefined on any miss. */
+async function fetchPluginSkillList(
+  request: { sessionId?: string; cwd?: string },
+  signal: AbortSignal,
+): Promise<SkillsListResponse | undefined> {
+  if (typeof fetch !== 'function') return undefined
+  const params = new URLSearchParams()
+  if (request.cwd !== undefined) params.set('cwd', request.cwd)
+  if (request.sessionId !== undefined) params.set('sessionId', request.sessionId)
+  const query = params.toString()
+  const url = query === '' ? SKILLS_ENDPOINT : `${SKILLS_ENDPOINT}?${query}`
+  try {
+    const response = await fetch(url, { method: 'GET', signal })
+    if (!response.ok) return undefined
+    const body = await response.json() as Partial<SkillsListResponse>
+    if (body.ok !== true || !Array.isArray(body.skills) || typeof body.enforcementOk !== 'boolean') return undefined
+    return { ok: true, skills: body.skills, enforcementOk: body.enforcementOk }
+  } catch {
+    return undefined
+  }
 }
 
 // 声明插件注入的服务 (Cordis guard: 直接访问 ctx.<name> 必须先声明 inject)。
@@ -171,6 +194,8 @@ function SkillPanel(props: {
   /** Workspace listing degradation loaded for `loadedListingKey`:
    * none | session fallback | manual names only. */
   const [loadedListingFallback, setLoadedListingFallback] = React.useState<'none' | 'session' | 'manual'>('none')
+  /** Host standing-layer enforcement probe from the plugin HTTP list. */
+  const [enforcementOk, setEnforcementOk] = React.useState<boolean | undefined>(undefined)
   /** Native dsh transient toast owned by this panel (keyed by seq for repeats). */
   const [notice, setNotice] = React.useState<{ seq: number; text: string } | null>(null)
   const noticeSeq = React.useRef(0)
@@ -205,7 +230,7 @@ function SkillPanel(props: {
   //   - session: its own id;
   //   - global:  the current session (the RPC is session-addressed; its skills
   //              are filtered to global sources below);
-  //   - workspace: the workspace path directly (patched skill.list { cwd }).
+  //   - workspace: the workspace path (plugin HTTP, or first-party { cwd }).
   const discoverySessionId =
     scopeKind === 'session' ? (scopeKey ?? sessionId)
     : scopeKind === 'global' ? currentSessionId
@@ -222,23 +247,32 @@ function SkillPanel(props: {
   const listingFallback = listingFresh ? loadedListingFallback : 'none'
 
   React.useEffect(() => {
-    if (!api?.skills) {
-      setEntries([])
-      setLoadedListingFallback('none')
-      setLoadedListingKey(listingKey)
-      return
-    }
     const primaryRequest = scopeKind === 'workspace'
       ? (discoveryCwd === undefined ? undefined : { cwd: discoveryCwd })
       : (discoverySessionId === undefined ? undefined : { sessionId: discoverySessionId })
     if (primaryRequest === undefined) {
       setEntries([])
       setLoadedListingFallback('none')
+      setEnforcementOk(undefined)
       setLoadedListingKey(listingKey)
       return
     }
     const controller = new AbortController()
     const load = async () => {
+      const pluginList = await fetchPluginSkillList(primaryRequest, controller.signal)
+      if (controller.signal.aborted) return
+      if (pluginList !== undefined) {
+        setEntries(pluginList.skills.map(row => ({
+          name: row.name,
+          description: row.description,
+          source: row.source,
+        })))
+        setLoadedListingFallback('none')
+        setEnforcementOk(pluginList.enforcementOk)
+        setLoadedListingKey(listingKey)
+        return
+      }
+      setEnforcementOk(undefined)
       const primary = await api.skills?.list(primaryRequest, controller.signal).catch(() => undefined)
       if (controller.signal.aborted) return
       if (primary?.result.ok && primary.result.value) {
@@ -247,9 +281,8 @@ function SkillPanel(props: {
         setLoadedListingKey(listingKey)
         return
       }
-      // Fallback for an unpatched host that rejects `{ cwd }`: reuse an
-      // attached session under the same workspace, so the workspace panel can
-      // still list that workspace's project skills.
+      // Fallback when the plugin HTTP route is missing and first-party list
+      // rejects `{ cwd }`: reuse an attached session under the same workspace.
       if (scopeKind === 'workspace' && discoveryCwd !== undefined && sessions) {
         const byId = sessions.list.getSnapshot().byId ?? {}
         for (const [fallbackSessionId, info] of Object.entries(byId)) {
@@ -295,12 +328,13 @@ function SkillPanel(props: {
   // skill.list rows without a source string → the source patch is absent; the
   // fallback below treats every discovered entry as managed.
   const sourceMissing = listingFresh && entries.length > 0 && entries.some(entry => typeof entry.source !== 'string' || entry.source === '')
-  // A name resolving to disabled should be filtered out of skill.list by the
-  // patched registry. Seeing one on a fresh listing means enforcement is not
-  // complete for this view: the cross-layer deny patch (0002) is absent, the
-  // session runs a realm-mounted skill registry, or a cold-session listing
-  // lacks the session identity seam (0004).
-  const denyBroken = listingFresh && entries.some(entry => !resolveSkillState(store, entry.name, view).enabled)
+  // Plugin HTTP reports whether standing-layer enforcement won. On the
+  // first-party skill.list fallback, a disabled name still listed means the
+  // host catalog did not hide it.
+  const denyBroken = listingFresh && (
+    enforcementOk === false
+    || (enforcementOk === undefined && entries.some(entry => !resolveSkillState(store, entry.name, view).enabled))
+  )
   const degradations: { key: string; text: string }[] = []
   if (settingsUnavailable) degradations.push({ key: 'settings', text: t('compat.settings') })
   if (sourceMissing) degradations.push({ key: 'source', text: t('compat.source') })
@@ -655,14 +689,20 @@ function SkillsTrigger(props: {
 }
 
 /**
- * Workspace-level entry: a per-workspace "技能" row rendered by the workspace
- * overflow menu. The slot (`sidebar.workspaces.entry`) is declared by current
- * dsh dev but not by standard rc.8, so this is best-effort: when the slot is
- * absent we skip registration and the settings-page workspace tab remains the
- * workspace-management surface. The `icon` option rides the patched dsh list
- * slot (see patches/0001) so the overflow row shows a leading SVG icon like
- * the built-in Rename/Delete rows; a dsh build that declares the slot but
- * predates the `icon` option simply ignores the unknown field.
+ * Workspace-level entry: a per-workspace "技能管理" row on the workspace
+ * overflow menu (`sidebar.workspaces.entry`, patch 0001).
+ *
+ * Must use `slots.inject`, not a direct `register()`. Out-of-tree bundles
+ * often apply before ui-workspace declares the child slot; an eager
+ * `register()` throws "slot is not declared", the old try/catch swallowed
+ * that, and the settings workspace tab became the only surface even on a
+ * patched dest. `inject` waits for the declaration the same way settings /
+ * conversation seats do. An unpatched harness never declares the slot, so
+ * this callback never runs and the settings tab remains the fallback.
+ *
+ * The `icon` option rides the patched list slot so the overflow row shows a
+ * leading SVG like Rename/Delete; a build that declares the slot but
+ * predates `icon` ignores the unknown field.
  */
 function registerWorkspaceEntry(
   slots: Slots,
@@ -671,20 +711,15 @@ function registerWorkspaceEntry(
   api?: { skills?: SkillsApiFace },
   sessions?: SessionsFace,
 ): void {
-  try {
-    slots.register({
-      name: 'sidebar.workspaces.entry',
-      id: 'skills-manager',
-      label: t('nav.workspace-entry'),
-      order: 100,
-      icon: React.createElement(IconSkillOutline16),
-    }, (inject: { workspacePath?: string }) =>
-      React.createElement(SkillPanel, { title: t('page.workspace-title'), scopeKind: 'workspace', scopeKey: inject.workspacePath, t, scope, api, sessions }),
-    )
-  } catch {
-    // Slot not declared by this dsh build: the settings-page workspace tab
-    // still provides workspace management.
-  }
+  slots.inject('sidebar.workspaces.entry', () => slots.register({
+    name: 'sidebar.workspaces.entry',
+    id: 'skills-manager',
+    label: t('nav.workspace-entry'),
+    order: 100,
+    icon: React.createElement(IconSkillOutline16),
+  }, (inject: { workspacePath?: string }) =>
+    React.createElement(SkillPanel, { title: t('page.workspace-title'), scopeKind: 'workspace', scopeKey: inject.workspacePath, t, scope, api, sessions }),
+  ))
 }
 
 /** Inject one scoped stylesheet (idempotent) matching dsh's design tokens. */

@@ -1,10 +1,10 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { sessionIdOf } from '../src/index.ts'
+import { sessionIdOf } from '../src/core/session-id.ts'
 
 describe('sessionIdOf', () => {
-  it('prefers the informational sessionId forwarded by patched dsh', () => {
+  it('prefers an informational sessionId when a harness forwards one', () => {
     assert.equal(sessionIdOf({ sessionId: 's1', scope: { id: 'agent-s1' } }), 's1')
   })
 

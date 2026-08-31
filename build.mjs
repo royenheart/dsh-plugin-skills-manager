@@ -1,7 +1,6 @@
-// 构建脚本: 产出 host 半边 (lib/index.js, ESM) 和 client 半边 (lib/client.js,
-// CJS + window.__ModuleLoader__.load 包装)。client 半边必须是这个包装格式,
-// dsh 的 client-modules 加载器才会把它注册为插件 (否则报 "loaded without
-// registering ... via __ModuleLoader__.load")。
+// Build script: host half (lib/index.js, ESM) and client half (lib/client.js,
+// CJS + window.__ModuleLoader__.load wrap). The client wrap is required so
+// dsh's client-modules loader registers the plugin.
 
 import { build } from 'tsdown'
 
@@ -14,6 +13,7 @@ await build({
   format: 'es',
   platform: 'node',
   clean: true,
+  external: [/^@deepseek-ai\//],
 })
 
 // 2. client 半边: CJS + __ModuleLoader__.load 包装; react 等从 loader 的
