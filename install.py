@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
 """Install/uninstall @royenheart/dsh-plugin-skills-manager into a dsh profile.
 
-The plugin is a dsh profile bundle (`dsh.bundle.patch`), and this script now
-installs it the same way the other local dsh plugins do: it symlinks the
-checkout into the profile's node_modules, then records the dependency and the
-bundle entry directly in the profile `package.json`. No `dsh plugin add` and
-no remote spec are involved — this is a local-checkout install only.
+The package is a self-contained dsh profile bundle (`dsh.bundle.patch`), so
+profile reconciliation goes through the official seam: this script forwards to
+`dsh plugin --profile <name> add|remove <package>`, exactly like the manual
+commands in the dsh publish tutorial. It does not write
+`dsh.profile.bundles` or `dependencies` itself; `dsh plugin` owns that
+manifest.
 
-Every `install` rebuilds the plugin's own host/client bundles first:
-`npm install` is run only when the local toolchain is missing (no
-`node_modules/.bin/tsdown`), then `npm run build` always runs. A missing npm
-is reported as an error instead of continuing.
+Before `install`, the script still rebuilds the plugin's own host/client
+bundles: `npm install` runs only when the local toolchain is missing (no
+`node_modules/.bin/tsdown`), then `npm run build` always runs. A missing npm is
+reported as an error instead of continuing.
 
 Usage:
     python3 install.py install [--profile web] [--home ~/.dsh]
@@ -43,28 +44,9 @@ def profile_dir(home: str, profile: str) -> Path:
     return Path(home).expanduser() / "profiles" / profile
 
 
-def node_modules_pkg(profile: Path) -> Path:
-    return profile / "node_modules" / PACKAGE
-
-
 def read_json(path: Path) -> dict:
     with open(path, "r", encoding="utf-8") as f:
         return json.load(f)
-
-
-def write_json(path: Path, data: dict) -> None:
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2)
-        f.write("\n")
-
-
-def ensure_profile(profile: Path) -> None:
-    manifest = profile / "package.json"
-    if not manifest.exists():
-        raise SystemExit(
-            "profile manifest not found: " + str(manifest)
-            + " - initialize the profile first (dsh plugin add)"
-        )
 
 
 def print_patch_notice() -> None:
@@ -112,122 +94,55 @@ def ensure_built(root: Path) -> None:
         )
 
 
-def ensure_link(link: Path, target: Path) -> None:
-    """Create/replace a symlink to `target`.
-
-    An existing symlink to the same target is kept. A previous copied install
-    (a real directory containing THIS package's `package.json`) is removed;
-    anything else is left untouched and the install fails rather than clobbering
-    an unknown path.
-    """
-    link.parent.mkdir(parents=True, exist_ok=True)
-    if link.is_symlink():
-        try:
-            current = Path(os.readlink(link)).resolve()
-        except OSError:
-            current = None
-        if current == target.resolve():
-            print("already linked:", link, "->", target)
-            return
-        print("replacing old symlink:", link)
-        link.unlink()
-    elif link.exists():
-        pkg_json = link / "package.json"
-        owned = False
-        if pkg_json.exists():
-            try:
-                owned = read_json(pkg_json).get("name") == PACKAGE
-            except (OSError, json.JSONDecodeError):
-                owned = False
-        if not owned:
-            raise SystemExit("refusing to overwrite existing path: " + str(link))
-        print("replacing previous copied install:", link)
-        if link.is_dir():
-            shutil.rmtree(link)
-        else:
-            link.unlink()
-    link.symlink_to(target, target_is_directory=True)
-    print("linked:", link, "->", target)
+def run_dsh_plugin(profile: str, home: str, args: list[str]) -> None:
+    """Forward one `dsh plugin --profile …` operation to the official CLI."""
+    dsh = shutil.which("dsh")
+    if dsh is None:
+        raise SystemExit(
+            "dsh is not on PATH - install the patched deepseek-harness first "
+            "(dsh plugin owns profile dependencies and dsh.profile.bundles)"
+        )
+    env = os.environ.copy()
+    env["DSH_HOME"] = str(Path(home).expanduser())
+    command = [dsh, "plugin", "--profile", profile, *args]
+    print("running:", " ".join(command), flush=True)
+    try:
+        subprocess.run(command, cwd=repo_root(), env=env, check=True)
+    except subprocess.CalledProcessError as error:
+        raise SystemExit(
+            "dsh plugin exited " + str(error.returncode) + "; no profile "
+            "manifest changes were written by this script"
+        ) from error
 
 
 def install(args: argparse.Namespace) -> None:
     root = repo_root()
-    profile = profile_dir(args.home, args.profile)
-    ensure_profile(profile)
-
     print_patch_notice()
 
     # 0. Always rebuild so the profile picks up the current checkout.
     ensure_built(root)
 
-    # 1. Symlink the checkout into the profile node_modules (idempotent).
-    ensure_link(node_modules_pkg(profile), root)
-
-    # 2. Add/refresh the dependency + bundle entry in the profile manifest.
-    manifest_path = profile / "package.json"
-    data = read_json(manifest_path)
-    deps = data.setdefault("dependencies", {})
-    dep_spec = "link:" + str(root)
-    if deps.get(PACKAGE) != dep_spec:
-        deps[PACKAGE] = dep_spec
-        print("updated dependency:", PACKAGE, "->", dep_spec)
-    else:
-        print("dependency already present:", PACKAGE)
-
-    dsh = data.setdefault("dsh", {})
-    prof = dsh.setdefault("profile", {})
-    bundles = prof.setdefault("bundles", [])
-    if PACKAGE not in bundles:
-        bundles.append(PACKAGE)
-        print("added bundle:", PACKAGE)
-    else:
-        print("bundle already present:", PACKAGE)
-
-    write_json(manifest_path, data)
-    print("installed into profile", repr(args.profile), "at", profile)
+    # 1. Let `dsh plugin add` link/install the checkout and reconcile the
+    #    bundle row into `dsh.profile.bundles`. A plain directory spec keeps
+    #    the same local-checkout link behavior this installer used to create
+    #    by hand.
+    run_dsh_plugin(args.profile, args.home, ["add", str(root.resolve())])
+    print("installed into profile", repr(args.profile), "with DSH_HOME", args.home)
 
 
 def uninstall(args: argparse.Namespace) -> None:
-    root = repo_root()
     profile = profile_dir(args.home, args.profile)
-
-    link = node_modules_pkg(profile)
-    if link.is_symlink():
-        link.unlink()
-        print("removed link:", link)
-    elif link.exists():
-        pkg_json = link / "package.json"
-        owned = False
-        if pkg_json.exists():
-            try:
-                owned = read_json(pkg_json).get("name") == PACKAGE
-            except (OSError, json.JSONDecodeError):
-                owned = False
-        if owned:
-            if link.is_dir():
-                shutil.rmtree(link)
-            else:
-                link.unlink()
-            print("removed previous install:", link)
-        else:
-            print("skipping non-symlink path (not owned by this installer):", link)
-    else:
-        print("no link present:", link)
-
     manifest_path = profile / "package.json"
     if manifest_path.exists():
-        data = read_json(manifest_path)
-        deps = data.get("dependencies", {})
-        if PACKAGE in deps:
-            del deps[PACKAGE]
-            print("removed dependency:", PACKAGE)
-        bundles = data.get("dsh", {}).get("profile", {}).get("bundles", [])
-        if PACKAGE in bundles:
-            bundles.remove(PACKAGE)
-            print("removed bundle:", PACKAGE)
-        write_json(manifest_path, data)
-
-    print("uninstalled from profile", repr(args.profile), "at", profile)
+        try:
+            data = read_json(manifest_path)
+        except (OSError, json.JSONDecodeError):
+            data = {}
+        if PACKAGE in data.get("dependencies", {}):
+            run_dsh_plugin(args.profile, args.home, ["remove", PACKAGE])
+            print("uninstalled from profile", repr(args.profile), "with DSH_HOME", args.home)
+            return
+    print("package is not a profile dependency:", PACKAGE)
 
 
 def main() -> int:

@@ -14,7 +14,7 @@ dsh plugin: enable or disable skills in **session > workspace > global** scopes 
 
 ## Required dsh patches (UX only)
 
-Baseline: **dsh 0.1.2-alpha.2** (`master`). Enforcement no longer needs a harness merge-rule or `skill.list` wire patch. Two general-purpose UI seams are still missing upstream; apply them before a full UX match:
+Baseline: **dsh 0.1.2-alpha.3** (`dsh-v0.1.2-alpha.3` / `master`). Enforcement no longer needs a harness merge-rule or `skill.list` wire patch. Two general-purpose UI seams are still missing upstream; apply them before a full UX match:
 
 | Gap | Patch |
 |---|---|
@@ -22,7 +22,7 @@ Baseline: **dsh 0.1.2-alpha.2** (`master`). Enforcement no longer needs a harnes
 | Host `skills/change` is not forwarded; the `/` picker cache stays stale after a toggle | `patches/0003` |
 
 ```bash
-cd /path/to/deepseek-harness          # clean 0.1.2-alpha.2 / master
+cd /path/to/deepseek-harness          # clean dsh-v0.1.2-alpha.3 / master
 git am /path/to/dsh-plugin-skills-manager/patches/0001-feat-add-sidebar-workspaces.entry.patch
 git am /path/to/dsh-plugin-skills-manager/patches/0003-fix-forward-skills-change-to-web-clients.patch
 pnpm install
@@ -62,15 +62,15 @@ Other agent trees (`.claude/skills`, `.codex/skills`, …) and `bundled`/`runtim
 
 ## Install
 
-The package is a **dsh profile bundle**. `dsh plugin add` reconciles `dsh.profile.bundles`.
+The package is a **self-contained dsh profile bundle**: `cordis.patch.yml` is shipped under `dsh.bundle.patch`, and `npm run prepare` rebuilds `lib/` from this checkout. Profile reconciliation always goes through the official `dsh plugin` seam.
 
 ```bash
 cd dsh-plugin-skills-manager
-python3 install.py install     # build + link into the profile
-python3 install.py uninstall
+python3 install.py install     # build, then: dsh plugin --profile <name> add <checkout>
+python3 install.py uninstall   # dsh plugin --profile <name> remove @royenheart/dsh-plugin-skills-manager
 ```
 
-`DSH_PROFILE` (default `web`), `DSH_HOME` (default `~/.dsh`).
+`install.py` writes no profile manifest fields itself. `DSH_PROFILE` selects the profile (default `web`); `DSH_HOME` selects the harness home (default `~/.dsh`). The patched dsh build must be on `PATH`, and `dsh plugin` requires `pnpm`.
 
 ## How disable reaches the model
 
@@ -97,6 +97,7 @@ The model catalog (`tool-skill`'s `<available_skills>`) keeps only `modelInvocab
 ## Tests
 
 ```bash
+npm run typecheck   # tsc --noEmit against the declared dsh types
 npm test            # node --test tests/*.test.ts
 npm run build       # tsdown host + client
 ```

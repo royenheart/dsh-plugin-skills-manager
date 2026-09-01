@@ -18,6 +18,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { Service, type Context } from '@deepseek-ai/cordis'
 import Schema from '@deepseek-ai/schemastery'
 import type { SkillCandidate, SkillDefinition, SkillProvider, SkillProviderControl } from '@deepseek-ai/dsh-skill'
+import type {} from '@deepseek-ai/dsh-settings'
 import { createScope } from '@deepseek-ai/dsh-scope'
 
 import {
@@ -93,7 +94,7 @@ declare module '@deepseek-ai/cordis' {
 }
 
 export class SkillManagerService extends Service {
-  static inject = ['skills', 'settings']
+  static inject = ['skills', 'settings'] as const
 
   private readonly providerName: string
   private readonly enforceRank: number
@@ -116,7 +117,7 @@ export class SkillManagerService extends Service {
     this.enforceRank = config.enforceRank ?? ENFORCE_RANK
   }
 
-  async *[Service.init]() {
+  async *[Service.init](): AsyncGenerator<() => Promise<void> | void, void, void> {
     const schema = Schema.object({
       global: Schema.dict(Schema.boolean()),
       workspaces: Schema.dict(Schema.dict(Schema.boolean())),
@@ -125,14 +126,15 @@ export class SkillManagerService extends Service {
     // dsh 0.1.2 serves every registered settings namespace to the Web
     // settings plane; no opt-in or dsh patch is needed.
     const registerOptions = { applies: 'live' } as const
-    this.settingsScope = this.ctx.settings.register(
+    const settingsScope = this.ctx.settings.register(
       SETTINGS_NAMESPACE,
       schema,
       registerOptions,
     )
+    this.settingsScope = settingsScope
 
     this.syncFromSettings()
-    const unwatch = this.settingsScope.watch(() => {
+    const unwatch = settingsScope.watch(() => {
       this.syncFromSettings()
       this.emit()
       void this.syncStandingBinds()
