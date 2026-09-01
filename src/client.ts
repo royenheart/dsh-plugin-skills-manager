@@ -17,7 +17,7 @@
  *   - `settings.section` page for GLOBAL skill settings and a workspace tab
  *     (the workspace list comes from `ctx.workspaces`, so no dsh slot);
  *   - `sidebar.workspaces.entry` per-workspace overflow-menu entry, when the
- *     host dsh declares that slot (current dev does; standard rc.8 does not);
+ *     host dsh declares that slot (the applied patch does; official 0.1.2-alpha.3 does not);
  *   - `conversation.view` tab ("技能") beside the trajectory tab for
  *     EXISTING sessions;
  *   - `conversation.input.right` trigger beside the model selector for a
@@ -30,8 +30,10 @@ import { IconSkillOutline16, IconWarningOutline16, Toast } from '@deepseek-ai/ds
 // The `Context.locale` / `Context.slots` / `Context.settingsScope` /
 // `Context.sessions` client-side augmentations live in each package's
 // `./client` types subpath (not the root).
+import type {} from '@deepseek-ai/dsh-api-session-controller/client'
+import type {} from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
-import type {} from '@deepseek-ai/dsh-client-runtime/client'
+import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import type {} from '@deepseek-ai/dsh-client-ui-slots'
 
@@ -134,7 +136,7 @@ async function fetchPluginSkillList(
 }
 
 // 声明插件注入的服务 (Cordis guard: 直接访问 ctx.<name> 必须先声明 inject)。
-export const inject = ['locale', 'settingsScope', 'slots', 'connection', 'sessions', 'workspaces']
+export const inject = ['locale', 'settingsScope', 'slots', 'connection', 'sessions', 'workspaces'] as const
 
 export function apply(ctx: Context): void {
   ctx.locale.register(NAMESPACE, dictionaries)
@@ -258,6 +260,9 @@ function SkillPanel(props: {
       return
     }
     const controller = new AbortController()
+    // Narrow the RPC face once for the closure below; `api` itself stays
+    // optional so the fallback paths can distinguish a missing connection.
+    const skillsApi = api?.skills
     const load = async () => {
       const pluginList = await fetchPluginSkillList(primaryRequest, controller.signal)
       if (controller.signal.aborted) return
@@ -273,7 +278,7 @@ function SkillPanel(props: {
         return
       }
       setEnforcementOk(undefined)
-      const primary = await api.skills?.list(primaryRequest, controller.signal).catch(() => undefined)
+      const primary = await skillsApi?.list(primaryRequest, controller.signal).catch(() => undefined)
       if (controller.signal.aborted) return
       if (primary?.result.ok && primary.result.value) {
         setEntries(primary.result.value.skills)
@@ -287,7 +292,7 @@ function SkillPanel(props: {
         const byId = sessions.list.getSnapshot().byId ?? {}
         for (const [fallbackSessionId, info] of Object.entries(byId)) {
           if (info?.cwd !== discoveryCwd) continue
-          const fallback = await api.skills?.list({ sessionId: fallbackSessionId }, controller.signal).catch(() => undefined)
+          const fallback = await skillsApi?.list({ sessionId: fallbackSessionId }, controller.signal).catch(() => undefined)
           if (controller.signal.aborted) return
           if (fallback?.result.ok && fallback.result.value) {
             setEntries(fallback.result.value.skills)
