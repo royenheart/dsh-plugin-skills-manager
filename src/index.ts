@@ -14,11 +14,12 @@
  *      already exposes `source` and `{ cwd }`; no first-party RPC extension).
  */
 
-import type { IncomingMessage, ServerResponse } from 'node:http'
 import { Service, type Context } from '@deepseek-ai/cordis'
 import Schema from '@deepseek-ai/schemastery'
 import type { SkillCandidate, SkillDefinition, SkillProvider, SkillProviderControl } from '@deepseek-ai/dsh-skill'
 import { createScope } from '@deepseek-ai/dsh-scope'
+// Type-only: pulls `ctx.settings` into the Context merge for this program.
+import type { SettingsNamespace } from '@deepseek-ai/dsh-settings'
 
 import {
   disabledSkillNames,
@@ -45,6 +46,15 @@ import {
   SETTINGS_NAMESPACE,
   toStoreData,
 } from './core/settings-schema.ts'
+import {
+  applyOverridesRequest,
+  OVERRIDES_CHANNEL,
+  OVERRIDES_ENDPOINTS,
+  parseOverridesApplyRequest,
+  parseOverridesResetRequest,
+  resetScopeRequest,
+  type OverridesRpcResult,
+} from './core/overrides-rpc.ts'
 
 export { sessionIdOf } from './core/session-id.ts'
 export { SKILLS_ENDPOINT } from './core/skills-http.ts'
@@ -82,8 +92,25 @@ interface AgentPresetsFace {
   standingKeyFor(id?: string): Promise<object>
 }
 
+/** Minimal structural face for the webServer route handler inputs. */
+interface WebRequest {
+  readonly method?: string
+  readonly url?: string
+}
+
+interface WebResponse {
+  writeHead(status: number, headers?: Record<string, string>): void
+  end(body?: string): void
+}
+
 interface WebServerFace {
-  register(route: { kind: 'exact'; path: string; handler: (req: IncomingMessage, res: ServerResponse) => void }): () => void
+  register(route: { kind: 'exact'; path: string; handler: (req: WebRequest, res: WebResponse) => void }): () => void
+}
+
+interface ConnectionRpcFace {
+  rpc?: {
+    handle(channel: string, handler: (endpoint: string, payload: unknown) => Promise<OverridesRpcResult>): () => void
+  }
 }
 
 declare module '@deepseek-ai/cordis' {
@@ -126,7 +153,7 @@ export class SkillManagerService extends Service {
     // settings plane; no opt-in or dsh patch is needed.
     const registerOptions = { applies: 'live' } as const
     this.settingsScope = this.ctx.settings.register(
-      SETTINGS_NAMESPACE,
+      SETTINGS_NAMESPACE as SettingsNamespace,
       schema,
       registerOptions,
     )
@@ -153,6 +180,20 @@ export class SkillManagerService extends Service {
         handler: (req, res) => { void this.handleSkillsHttp(req, res) },
       })
       yield disposeRoute
+    }
+
+    // Remote-browser persistence. `connection.rpc.handle` registers a physical
+    // route that applies dsh's own Host/Origin trust fence and browser session
+    // authentication before dispatching, so this is the same trust boundary as
+    // the `/api` RPC — not an unauthenticated webServer write route. Headless
+    // compositions without a connection service skip the channel and keep the
+    // loopback settings-scope behavior.
+    const connection = this.ctx.get('connection') as ConnectionRpcFace | undefined
+    if (connection?.rpc !== undefined) {
+      const disposeRpc = connection.rpc.handle(OVERRIDES_CHANNEL, (endpoint, payload) => {
+        return this.handleOverridesRpc(endpoint, payload)
+      })
+      yield disposeRpc
     }
   }
 
@@ -366,6 +407,55 @@ export class SkillManagerService extends Service {
     this.emit()
   }
 
+  /** Dispatch one `overrides/*` RPC endpoint from the remote browser fallback. */
+  private async handleOverridesRpc(endpoint: string, payload: unknown): Promise<OverridesRpcResult> {
+    if (endpoint === OVERRIDES_ENDPOINTS.get) {
+      return { ok: true, value: fromStoreData(this.store) }
+    }
+    if (endpoint === OVERRIDES_ENDPOINTS.apply) {
+      const request = parseOverridesApplyRequest(payload)
+      if (request === undefined) {
+        return {
+          ok: false,
+          error: {
+            code: 'skills-manager/bad-request',
+            message: 'invalid overrides/apply payload',
+            details: {},
+          },
+        }
+      }
+      this.store = applyOverridesRequest(this.store, request)
+      await this.persistAll()
+      this.emit()
+      return { ok: true, value: fromStoreData(this.store) }
+    }
+    if (endpoint === OVERRIDES_ENDPOINTS.reset) {
+      const request = parseOverridesResetRequest(payload)
+      if (request === undefined) {
+        return {
+          ok: false,
+          error: {
+            code: 'skills-manager/bad-request',
+            message: 'invalid overrides/reset payload',
+            details: {},
+          },
+        }
+      }
+      this.store = resetScopeRequest(this.store, request.scope)
+      await this.persistAll()
+      this.emit()
+      return { ok: true, value: fromStoreData(this.store) }
+    }
+    return {
+      ok: false,
+      error: {
+        code: 'skills-manager/bad-endpoint',
+        message: `unknown endpoint ${String(endpoint)}`,
+        details: {},
+      },
+    }
+  }
+
   /** Snapshot of the full store (for tests and diagnostics). */
   getStoreData(): SkillStateStoreData {
     return this.store
@@ -400,7 +490,7 @@ export class SkillManagerService extends Service {
     }
   }
 
-  private async handleSkillsHttp(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  private async handleSkillsHttp(req: WebRequest, res: WebResponse): Promise<void> {
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       res.writeHead(405, { 'content-type': 'application/json; charset=utf-8' })
       res.end(JSON.stringify({ ok: false, error: 'method not allowed' }))
