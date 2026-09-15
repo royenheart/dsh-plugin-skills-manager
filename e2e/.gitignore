@@ -1,0 +1,12 @@
+# Playwright artifacts
+.report/
+test-results/
+blob-report/
+playwright-report/
+.playwright/
+
+# Installed toolchain
+node_modules/
+
+# Local overrides
+.env
