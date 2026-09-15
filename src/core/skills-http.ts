@@ -1,12 +1,20 @@
 /**
- * Plugin HTTP list surface: query parsing and JSON shape.
- * The browser fetches this instead of extending first-party `skill.list`.
+ * Plugin Fetch list surface: query parsing and JSON shape.
+ * The browser fetches this instead of extending the first-party
+ * `ctx.remote.skills` catalog, which is session-addressed and carries no
+ * `source`.
  */
 
 import type { ResolvedSkillState, ScopeView } from './scope.ts'
 
-/** GET /plugins/@royenheart/dsh-plugin-skills-manager/skills */
-export const SKILLS_ENDPOINT = '/plugins/@royenheart/dsh-plugin-skills-manager/skills'
+/**
+ * GET /api/skills-manager/skills
+ *
+ * Registered through `ctx.connection.fetch`, so the route lives below the
+ * same `/api` prefix that applies dsh's Host/Origin trust fence and browser
+ * authentication to every request.
+ */
+export const SKILLS_ENDPOINT = '/api/skills-manager/skills'
 
 /** One row returned to the management panel. */
 export interface SkillListRow {

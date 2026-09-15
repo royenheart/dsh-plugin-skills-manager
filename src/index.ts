@@ -10,8 +10,9 @@
  *   2. a skill provider on each agent-preset standing layer (same layer as
  *      that preset's filesystem provider, rank 50) so disabled skills drop
  *      out of the model catalog and human `/name` invocation;
- *   3. a plugin HTTP list route the browser fetches (host `ctx.skills.list`
- *      already exposes `source` and `{ cwd }`; no first-party RPC extension).
+ *   3. an exact Fetch list route on Connection's authenticated `/api` channel
+ *      that the browser fetches (host `ctx.skills.list` already exposes
+ *      `source` and `{ cwd }`; no first-party RPC extension).
  */
 
 import { Service, type Context } from '@deepseek-ai/cordis'
@@ -92,24 +93,20 @@ interface AgentPresetsFace {
   standingKeyFor(id?: string): Promise<object>
 }
 
-/** Minimal structural face for the webServer route handler inputs. */
-interface WebRequest {
-  readonly method?: string
-  readonly url?: string
+/** Minimal structural faces for the connection registries the plugin consumes. */
+interface ConnectionFetchRoute {
+  readonly path: string
+  readonly methods: readonly ('GET' | 'HEAD' | 'POST')[]
+  readonly requestBody: 'buffered' | 'streaming'
+  readonly fetch: (request: Request) => Promise<Response>
 }
 
-interface WebResponse {
-  writeHead(status: number, headers?: Record<string, string>): void
-  end(body?: string): void
-}
-
-interface WebServerFace {
-  register(route: { kind: 'exact'; path: string; handler: (req: WebRequest, res: WebResponse) => void }): () => void
-}
-
-interface ConnectionRpcFace {
+interface ConnectionFaces {
   rpc?: {
     handle(channel: string, handler: (endpoint: string, payload: unknown) => Promise<OverridesRpcResult>): () => void
+  }
+  fetch?: {
+    register(route: ConnectionFetchRoute): (() => void) | (() => Promise<void>)
   }
 }
 
@@ -149,8 +146,9 @@ export class SkillManagerService extends Service {
       workspaces: Schema.dict(Schema.dict(Schema.boolean())),
       sessions: Schema.dict(Schema.dict(Schema.boolean())),
     })
-    // dsh 0.1.2 serves every registered settings namespace to the Web
-    // settings plane; no opt-in or dsh patch is needed.
+    // Registering the namespace is exposing it: the Web settings plane serves
+    // every namespace `ctx.settings.describe()` answers, so no opt-in or dsh
+    // patch is needed.
     const registerOptions = { applies: 'live' } as const
     this.settingsScope = this.ctx.settings.register(
       SETTINGS_NAMESPACE as SettingsNamespace,
@@ -172,23 +170,27 @@ export class SkillManagerService extends Service {
 
     await this.syncStandingBinds()
 
-    const webServer = this.ctx.get('webServer') as WebServerFace | undefined
-    if (webServer !== undefined) {
-      const disposeRoute = webServer.register({
-        kind: 'exact',
+    // The browser list route is an exact Fetch route on the shared `/api`
+    // channel: Connection applies the Host/Origin trust fence and browser
+    // session authentication before dispatching, so the plugin owns no bare
+    // webServer route of its own. Headless compositions without a connection
+    // service have no browser to serve and skip it.
+    const connection = this.ctx.get('connection') as ConnectionFaces | undefined
+    if (connection?.fetch !== undefined) {
+      const disposeRoute = connection.fetch.register({
         path: SKILLS_ENDPOINT,
-        handler: (req, res) => { void this.handleSkillsHttp(req, res) },
+        methods: ['GET', 'HEAD'],
+        requestBody: 'buffered',
+        fetch: request => this.handleSkillsFetch(request),
       })
       yield disposeRoute
     }
 
-    // Remote-browser persistence. `connection.rpc.handle` registers a physical
-    // route that applies dsh's own Host/Origin trust fence and browser session
-    // authentication before dispatching, so this is the same trust boundary as
-    // the `/api` RPC — not an unauthenticated webServer write route. Headless
-    // compositions without a connection service skip the channel and keep the
-    // loopback settings-scope behavior.
-    const connection = this.ctx.get('connection') as ConnectionRpcFace | undefined
+    // Remote-browser persistence. `connection.rpc.handle` registers an
+    // authenticated absolute channel prefix on the same carrier, so this is
+    // the same trust boundary as the `/api` RPC — not an unauthenticated
+    // webServer write route. Headless compositions without a connection
+    // service skip the channel and keep the loopback settings-scope behavior.
     if (connection?.rpc !== undefined) {
       const disposeRpc = connection.rpc.handle(OVERRIDES_CHANNEL, (endpoint, payload) => {
         return this.handleOverridesRpc(endpoint, payload)
@@ -490,28 +492,23 @@ export class SkillManagerService extends Service {
     }
   }
 
-  private async handleSkillsHttp(req: WebRequest, res: WebResponse): Promise<void> {
-    if (req.method !== 'GET' && req.method !== 'HEAD') {
-      res.writeHead(405, { 'content-type': 'application/json; charset=utf-8' })
-      res.end(JSON.stringify({ ok: false, error: 'method not allowed' }))
-      return
-    }
-    const url = new URL(req.url ?? '/', 'http://dsh.internal')
+  /**
+   * Serve one authenticated list request from the plugin's Fetch route.
+   * @param request - the request Connection already admitted through its trust fence.
+   * @returns the JSON list body, or a 500 envelope when discovery failed.
+   */
+  private async handleSkillsFetch(request: Request): Promise<Response> {
+    const url = new URL(request.url)
     const view = parseSkillsListQuery(url.search)
+    const headers = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }
+    if (request.method === 'HEAD') return new Response(null, { status: 200, headers })
     try {
       const skills = await this.list(view)
       const enforcementOk = await this.enforcementOk(view)
-      const body = toSkillsListResponse(skills, enforcementOk)
-      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' })
-      if (req.method === 'HEAD') {
-        res.end()
-        return
-      }
-      res.end(JSON.stringify(body))
+      return Response.json(toSkillsListResponse(skills, enforcementOk), { headers })
     } catch (error) {
       this.ctx.logger.warn('skills-manager: list route failed', error)
-      res.writeHead(500, { 'content-type': 'application/json; charset=utf-8' })
-      res.end(JSON.stringify({ ok: false, error: 'list failed' }))
+      return Response.json({ ok: false, error: 'list failed' }, { status: 500, headers })
     }
   }
 }
