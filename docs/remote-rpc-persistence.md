@@ -70,6 +70,10 @@ before.
 - The channel is registered only when `ctx.get('connection')` provides an
   `rpc.handle` method (web compositions). Headless/minimal compositions skip
   the channel and keep the existing settings-scope behavior.
+- The skills **read** route is registered on the same connection service
+  (`ctx.connection.fetch`, exact `GET`/`HEAD /api/skills-manager/skills`), so
+  the list surface shares this channel's trust boundary instead of the bare
+  `webServer` route earlier releases used.
 - `overrides/get` returns `fromStoreData(this.store)`.
 - `overrides/apply` validates the payload, applies it with the existing pure
   `withOverride` / `withoutOverride` helpers, then persists through the host

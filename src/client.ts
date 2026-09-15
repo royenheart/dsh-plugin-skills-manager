@@ -3,10 +3,12 @@
  *
  * Data flow (no custom Typert Remote):
  *   - OVERRIDES: `ctx.settingsScope.bind({ namespace: 'skills-manager' })`, the
- *     same settings transport every preference row uses;
- *   - SKILL LIST: GET the plugin HTTP route (host `ctx.skills.list` already
- *     has `source` and `{ cwd }`). Falls back to first-party `skill.list` when
- *     that route is missing.
+ *     same settings transport every preference row uses; a non-loopback page
+ *     falls back to the plugin's authenticated `/skills-manager` RPC channel;
+ *   - SKILL LIST: GET the plugin's exact connection Fetch route (host
+ *     `ctx.skills.list` already has `source` and `{ cwd }`). Falls back to the
+ *     first-party session-addressed `ctx.remote.skills.list` Remote when that
+ *     route is missing.
  *
  * Two dsh patches remain for UX only (workspace overflow + `/` picker
  * freshness). Enforcement lives on each preset standing layer and does not
@@ -17,9 +19,10 @@
  *   - `settings.section` page for GLOBAL skill settings and a workspace tab
  *     (the workspace list comes from `ctx.workspaces`, so no dsh slot);
  *   - `sidebar.workspaces.entry` per-workspace overflow-menu entry, when the
- *     host dsh declares that slot (current dev does; standard rc.8 does not);
+ *     host dsh declares that slot (the patch in `patches/0001`);
  *   - `conversation.view` tab ("技能") beside the trajectory tab for
- *     EXISTING sessions;
+ *     EXISTING sessions (the session id arrives through the registration's
+ *     `inject` factory — 0.1.6 removed it from the component props);
  *   - `conversation.input.right` trigger beside the model selector for a
  *     (new) session's skill panel.
  */
@@ -28,11 +31,15 @@ import * as React from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import { IconSkillOutline16, IconWarningOutline16, Toast } from '@deepseek-ai/dsh-client-ui-primitives'
 // The `Context.locale` / `Context.slots` / `Context.settingsScope` /
-// `Context.sessions` client-side augmentations live in each package's
-// `./client` types subpath (not the root).
+// `Context.sessions` / `Context.workspaces` client-side augmentations live in
+// each package's `./client` types subpath (not the root). 0.1.6 dropped the
+// `dsh-client-runtime` umbrella: the SlotRegistry merge is owned by
+// ui-renderer and the controller merges by their own controller packages.
 import type {} from '@deepseek-ai/dsh-client-locale/client'
-import type {} from '@deepseek-ai/dsh-client-runtime/client'
+import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
+import type {} from '@deepseek-ai/dsh-api-session-controller/client'
+import type {} from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type {} from '@deepseek-ai/dsh-client-ui-slots'
 
 import { dictionaries, NAMESPACE } from './locales/index.ts'
@@ -158,12 +165,12 @@ function useOverridesRpc(
   }
 }
 
-/** The skills RPC face this client consumes. */
+/** The skills Remote face this client consumes (`ctx.remote.skills`). */
 interface SkillsApiFace {
   list(
-    request: { sessionId?: string; cwd?: string },
+    request: { sessionId: string },
     signal?: AbortSignal,
-  ): Promise<{ result: { ok: boolean; value?: { skills: readonly SkillEntry[] }; error?: { message?: string } } }>
+  ): Promise<{ ok: boolean; value?: { skills: readonly SkillEntry[] }; error?: { message?: string } }>
 }
 
 interface SkillEntry {
@@ -171,7 +178,7 @@ interface SkillEntry {
   readonly description: string
   readonly whenToUse?: string
   readonly modelInvocable?: boolean
-  /** Present on the plugin HTTP list and on a patched first-party skill.list. */
+  /** Present on the plugin Fetch list route; absent on the first-party Remote list. */
   readonly source?: string
 }
 
@@ -197,7 +204,7 @@ interface WorkspaceItem {
   readonly title: string
 }
 
-/** Load the management list from the plugin HTTP route. Undefined on any miss. */
+/** Load the management list from the plugin Fetch route. Undefined on any miss. */
 async function fetchPluginSkillList(
   request: { sessionId?: string; cwd?: string },
   signal: AbortSignal,
@@ -220,22 +227,23 @@ async function fetchPluginSkillList(
 }
 
 // 声明插件注入的服务 (Cordis guard: 直接访问 ctx.<name> 必须先声明 inject)。
-export const inject = ['locale', 'settingsScope', 'slots', 'connection', 'sessions', 'workspaces']
+export const inject = ['locale', 'settingsScope', 'slots', 'connection', 'remote', 'sessions', 'workspaces']
 
 export function apply(ctx: Context): void {
   ctx.locale.register(NAMESPACE, dictionaries)
   const t = ctx.locale.bind(NAMESPACE) as unknown as Translate
 
   const scope = ctx.settingsScope.bind({ namespace: SETTINGS_NAMESPACE, decode: normalizeSection }) as unknown as BoundScope
-  // The browser reaches the skills RPC through the connection service's api face
-  // (the same `ctx.get('connection').api.skills` the `/`-trigger picker uses).
-  // The connection service also exposes the generic rpc caller used by the
+  // The browser reaches the first-party session catalog through the generated
+  // Remote namespace (`ctx.remote.skills.list`), the same face the `/`-trigger
+  // picker uses. It is optional: a composition without the skills Remote
+  // leaves `skills` undefined and the panel keeps its manual-name degrade.
+  const api = ctx.get('remote') as unknown as { skills?: SkillsApiFace } | undefined
+  // The connection service exposes the generic rpc caller used by the
   // remote-browser overrides fallback.
   const connection = ctx.get('connection') as unknown as {
-    api?: { skills?: SkillsApiFace }
     rpc?: RpcOverridesCaller
   } | undefined
-  const api = connection?.api
   const rpc = connection?.rpc
 
   // The current session, for global-scope discovery. Defensive: the runtime
@@ -288,12 +296,12 @@ function SkillPanel(props: {
   /** Workspace listing degradation loaded for `loadedListingKey`:
    * none | session fallback | manual names only. */
   const [loadedListingFallback, setLoadedListingFallback] = React.useState<'none' | 'session' | 'manual'>('none')
-  /** Host standing-layer enforcement probe from the plugin HTTP list. */
+  /** Host standing-layer enforcement probe from the plugin Fetch list. */
   const [enforcementOk, setEnforcementOk] = React.useState<boolean | undefined>(undefined)
   /** Native dsh transient toast owned by this panel (keyed by seq for repeats). */
   const [notice, setNotice] = React.useState<{ seq: number; text: string } | null>(null)
   const noticeSeq = React.useRef(0)
-  /** Settings writes must refetch skill.list: the RPC reflects the host's fresh
+  /** Settings writes must refetch the catalog: the host reflects the fresh
    * enforcement state, while `entries` above is only a local snapshot. */
   const [listingEpoch, bumpListing] = React.useReducer((n: number) => n + 1, 0)
   /** The listing key `entries` was loaded for; the derived `listingFresh`
@@ -308,7 +316,7 @@ function SkillPanel(props: {
   }), [scope])
 
   // Follow the current session so the GLOBAL page lists the skills available
-  // right now (the skill.list RPC is session-addressed).
+  // right now (the first-party Remote is session-addressed).
   const [currentSessionId, setCurrentSessionId] = React.useState<string | undefined>(
     () => sessions?.list.getSnapshot().current,
   )
@@ -322,9 +330,10 @@ function SkillPanel(props: {
 
   // The session id used for skill discovery:
   //   - session: its own id;
-  //   - global:  the current session (the RPC is session-addressed; its skills
-  //              are filtered to global sources below);
-  //   - workspace: the workspace path (plugin HTTP, or first-party { cwd }).
+  //   - global:  the current session (the Remote is session-addressed; its
+  //              skills are filtered to global sources below);
+  //   - workspace: the workspace path (plugin Fetch route, else a same-cwd
+  //              session's Remote catalog).
   const discoverySessionId =
     scopeKind === 'session' ? (scopeKey ?? sessionId)
     : scopeKind === 'global' ? currentSessionId
@@ -367,24 +376,29 @@ function SkillPanel(props: {
         return
       }
       setEnforcementOk(undefined)
-      const primary = await api?.skills?.list(primaryRequest, controller.signal).catch(() => undefined)
+      // The first-party catalog Remote is session-addressed; a workspace view
+      // reaches it through an attached session under the same cwd below.
+      const remoteSessionId = scopeKind === 'workspace' ? undefined : discoverySessionId
+      const primary = remoteSessionId === undefined
+        ? undefined
+        : await api?.skills?.list({ sessionId: remoteSessionId }, controller.signal).catch(() => undefined)
       if (controller.signal.aborted) return
-      if (primary?.result.ok && primary.result.value) {
-        setEntries(primary.result.value.skills)
+      if (primary?.ok === true && primary.value !== undefined) {
+        setEntries(primary.value.skills)
         setLoadedListingFallback('none')
         setLoadedListingKey(listingKey)
         return
       }
-      // Fallback when the plugin HTTP route is missing and first-party list
-      // rejects `{ cwd }`: reuse an attached session under the same workspace.
+      // Fallback when the plugin Fetch route is missing: reuse an attached
+      // session under the same workspace for its session-addressed catalog.
       if (scopeKind === 'workspace' && discoveryCwd !== undefined && sessions) {
         const byId = sessions.list.getSnapshot().byId ?? {}
         for (const [fallbackSessionId, info] of Object.entries(byId)) {
           if (info?.cwd !== discoveryCwd) continue
           const fallback = await api?.skills?.list({ sessionId: fallbackSessionId }, controller.signal).catch(() => undefined)
           if (controller.signal.aborted) return
-          if (fallback?.result.ok && fallback.result.value) {
-            setEntries(fallback.result.value.skills)
+          if (fallback?.ok === true && fallback.value !== undefined) {
+            setEntries(fallback.value.skills)
             setLoadedListingFallback('session')
             setLoadedListingKey(listingKey)
             return
@@ -433,11 +447,11 @@ function SkillPanel(props: {
   }
 
   // ---- dsh-patch compatibility probes -------------------------------------
-  // skill.list rows without a source string → the source patch is absent; the
+  // Remote-list rows without a source string → the plugin Fetch route is absent; the
   // fallback below treats every discovered entry as managed.
   const sourceMissing = listingFresh && entries.length > 0 && entries.some(entry => typeof entry.source !== 'string' || entry.source === '')
   // Plugin HTTP reports whether standing-layer enforcement won. On the
-  // first-party skill.list fallback, a disabled name still listed means the
+  // first-party Remote fallback, a disabled name still listed means the
   // host catalog did not hide it.
   const denyBroken = listingFresh && (
     enforcementOk === false
@@ -465,7 +479,7 @@ function SkillPanel(props: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [degradationKey])
 
-  // Union of skill.list names and every name already carrying an override, so a
+  // Union of discovered names and every name already carrying an override, so a
   // disabled skill stays visible (and re-enableable). Discovered names are
   // limited to the manager's sources; the GLOBAL page further limits to
   // globally-available (user-level) sources, since a workspace-scoped skill has
@@ -555,7 +569,7 @@ function SkillPanel(props: {
   }
 
   // Add a skill by name (useful for scopes where the session-addressed
-  // skill.list is unavailable); the new override starts as "disabled" so it
+  // no catalog is available); the new override starts as "disabled" so it
   // appears in the list and can be toggled.
   const addSkill = () => {
     const name = newName.trim()
@@ -744,14 +758,27 @@ function registerSettingsSection(slots: Slots, t: Translate, scope: BoundScope, 
 }
 
 function registerSessionTab(slots: Slots, t: Translate, scope: BoundScope, api?: { skills?: SkillsApiFace }, rpc?: RpcOverridesCaller, sessions?: SessionsFace): void {
-  slots.inject('conversation.view', () => slots.register({ name: 'conversation.view', id: 'skills', order: 200, label: t('nav.session-tab') }, (inject: { sessionId?: string }) =>
-    React.createElement(SkillPanel, { title: t('page.session-title'), scopeKind: 'session', sessionId: inject.sessionId, t, scope, api, rpc, sessions }),
+  // Session-scoped slots hand the framework-resolved sessionId to the
+  // registration's `inject` factory, not to the component props.
+  slots.inject('conversation.view', () => slots.register({
+    name: 'conversation.view',
+    id: 'skills',
+    order: 200,
+    label: t('nav.session-tab'),
+    inject: (sessionId: string) => ({ sessionId }),
+  }, (props: { sessionId: string }) =>
+    React.createElement(SkillPanel, { title: t('page.session-title'), scopeKind: 'session', sessionId: props.sessionId, t, scope, api, rpc, sessions }),
   ))
 }
 
 function registerNewSessionControl(slots: Slots, t: Translate, scope: BoundScope, api?: { skills?: SkillsApiFace }, rpc?: RpcOverridesCaller, sessions?: SessionsFace): void {
-  slots.inject('conversation.input.right', () => slots.register({ name: 'conversation.input.right', id: 'skills-manager', order: 100 }, (inject: { sessionId?: string }) =>
-    React.createElement(SkillsTrigger, { t, scope, api, rpc, sessionId: inject.sessionId, sessions }),
+  slots.inject('conversation.input.right', () => slots.register({
+    name: 'conversation.input.right',
+    id: 'skills-manager',
+    order: 100,
+    inject: (sessionId: string) => ({ sessionId }),
+  }, (props: { sessionId: string }) =>
+    React.createElement(SkillsTrigger, { t, scope, api, rpc, sessionId: props.sessionId, sessions }),
   ))
 }
 
@@ -848,9 +875,10 @@ function SkillsTrigger(props: {
  * conversation seats do. An unpatched harness never declares the slot, so
  * this callback never runs and the settings tab remains the fallback.
  *
- * The `icon` option rides the patched list slot so the overflow row shows a
- * leading SVG like Rename/Delete; a build that declares the slot but
- * predates `icon` ignores the unknown field.
+ * The `icon` option rides the patched list slot (patches/0001 teaches the
+ * shared list options the field) so the overflow row shows a leading SVG like
+ * Rename/Delete; an older patch revision that declares the slot without
+ * `icon` ignores the unknown field.
  */
 function registerWorkspaceEntry(
   slots: Slots,
@@ -866,8 +894,8 @@ function registerWorkspaceEntry(
     label: t('nav.workspace-entry'),
     order: 100,
     icon: React.createElement(IconSkillOutline16),
-  }, (inject: { workspacePath?: string }) =>
-    React.createElement(SkillPanel, { title: t('page.workspace-title'), scopeKind: 'workspace', scopeKey: inject.workspacePath, t, scope, api, rpc, sessions }),
+  }, (owner: { workspacePath?: string }) =>
+    React.createElement(SkillPanel, { title: t('page.workspace-title'), scopeKind: 'workspace', scopeKey: owner.workspacePath, t, scope, api, rpc, sessions }),
   ))
 }
 
@@ -1172,6 +1200,9 @@ div[role='dialog']:has(.skills-manager-panel) {
 `
 
 interface Slots {
-  register(decl: object, component: (inject: Record<string, unknown>) => React.ReactElement): unknown
+  register(
+    decl: { inject?: (...args: never[]) => Record<string, unknown> } & Record<string, unknown>,
+    component: (props: never) => React.ReactElement,
+  ): unknown
   inject(slot: string, effect: () => unknown): unknown
 }

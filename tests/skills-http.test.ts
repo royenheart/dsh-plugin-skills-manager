@@ -35,7 +35,7 @@ describe('toSkillsListResponse', () => {
 })
 
 describe('SKILLS_ENDPOINT', () => {
-  it('is the scoped plugin HTTP path', () => {
-    assert.equal(SKILLS_ENDPOINT, '/plugins/@royenheart/dsh-plugin-skills-manager/skills')
+  it('is the authenticated connection Fetch path', () => {
+    assert.equal(SKILLS_ENDPOINT, '/api/skills-manager/skills')
   })
 })
