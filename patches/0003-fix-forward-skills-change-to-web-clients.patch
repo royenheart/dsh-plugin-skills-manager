@@ -1,4 +1,4 @@
-From f6c44a20b61a24232fb76b99ba10f1eb9a24cb50 Mon Sep 17 00:00:00 2001
+From 6994cc6c0d191014316afd9aad760f995af997f0 Mon Sep 17 00:00:00 2001
 From: royenheart <royenheart@outlook.com>
 Date: Mon, 31 Aug 2026 13:29:32 +0800
 Subject: [PATCH 2/2] fix: forward skills/change to Web clients and invalidate
@@ -7,84 +7,91 @@ Subject: [PATCH 2/2] fix: forward skills/change to Web clients and invalidate
 Allowlist the host catalog invalidation so the first-party / picker and
 /name chips refetch after a provider-side policy change.
 
+Rebased onto dsh 0.1.7-alpha.1.
+
 Co-authored-by: Cursor <cursoragent@cursor.com>
 ---
- packages/api/remotes/package.json                 |  1 +
- packages/api/remotes/src/client/index.ts          |  3 +++
- packages/api/remotes/src/index.ts                 |  4 ++++
- packages/api/remotes/src/remote-events.ts         |  2 ++
- packages/api/remotes/tsconfig.client.json         |  3 +++
- packages/api/remotes/tsconfig.host.json           |  3 +++
- packages/client/ui-skill/src/client/index.ts      |  6 ++++++
- .../ui-skill/tests/browser-plugin.client.spec.ts  | 15 +++++++++++++++
- pnpm-lock.yaml                                    |  3 +++
- 9 files changed, 40 insertions(+)
+ packages/api/remotes/package.json                |  1 +
+ packages/api/remotes/src/client/index.ts         |  4 ++++
+ packages/api/remotes/src/index.ts                |  4 ++++
+ packages/api/remotes/src/remote-events.ts        |  6 ++++++
+ packages/api/remotes/tsconfig.client.json        |  3 +++
+ packages/api/remotes/tsconfig.host.json          |  3 +++
+ packages/client/ui-skill/src/client/index.ts     |  7 +++++++
+ .../ui-skill/tests/browser-plugin.client.spec.ts | 16 ++++++++++++++++
+ pnpm-lock.yaml                                   |  3 +++
+ 9 files changed, 47 insertions(+)
 
 diff --git a/packages/api/remotes/package.json b/packages/api/remotes/package.json
-index a4334e0e75..c50e8097bb 100644
+index 53ad17d..eb3794d 100644
 --- a/packages/api/remotes/package.json
 +++ b/packages/api/remotes/package.json
-@@ -80,6 +80,7 @@
-     "@deepseek-ai/dsh-message-feedback": "workspace:^",
+@@ -81,6 +81,7 @@
+     "@deepseek-ai/dsh-permission-presets": "workspace:^",
      "@deepseek-ai/dsh-session-reference": "workspace:^",
      "@deepseek-ai/dsh-settings": "workspace:^",
 +    "@deepseek-ai/dsh-skill": "workspace:^",
      "@deepseek-ai/dsh-subagent": "workspace:^",
+     "@deepseek-ai/dsh-typert-protocol": "workspace:^",
      "@deepseek-ai/dsh-user-approval": "workspace:^",
-     "@deepseek-ai/dsh-user-questions": "workspace:^",
 diff --git a/packages/api/remotes/src/client/index.ts b/packages/api/remotes/src/client/index.ts
-index e7fc7757e9..0a2908236d 100644
+index 39f2706..aebf322 100644
 --- a/packages/api/remotes/src/client/index.ts
 +++ b/packages/api/remotes/src/client/index.ts
-@@ -44,6 +44,9 @@ export type {} from '@deepseek-ai/dsh-credentials/types'
- export type {} from '@deepseek-ai/dsh-llm/types'
- export type {} from '@deepseek-ai/dsh-agent-presets/types'
+@@ -70,6 +70,10 @@ export type {} from '@deepseek-ai/dsh-llm/types'
+ export type {} from '@deepseek-ai/dsh-agent-preset-registry/types'
+ export type {} from '@deepseek-ai/dsh-permission-presets/types'
  export type {} from '@deepseek-ai/dsh-settings/types'
-+// dsh-skill declares `skills/change` on its package root; the type-only
-+// re-export carries that Cordis event signature into every client consumer.
++// dsh-skill declares `skills/change` on its package root (no `./types`
++// subpath); the type-only re-export carries that Cordis event signature into
++// every client consumer of this assembly.
 +export type {} from '@deepseek-ai/dsh-skill'
  export type {} from '@deepseek-ai/dsh-user-approval/types'
  export type {} from '@deepseek-ai/dsh-user-questions/types'
  export type {} from '@deepseek-ai/dsh-api-session-controller/types'
 diff --git a/packages/api/remotes/src/index.ts b/packages/api/remotes/src/index.ts
-index 5a11bae49d..c887fb342e 100644
+index 781ffbb..3508d20 100644
 --- a/packages/api/remotes/src/index.ts
 +++ b/packages/api/remotes/src/index.ts
-@@ -23,6 +23,10 @@ import type {} from '@deepseek-ai/dsh-credentials/types'
- import type {} from '@deepseek-ai/dsh-llm/types'
- import type {} from '@deepseek-ai/dsh-agent-presets/types'
+@@ -26,6 +26,10 @@ import type {} from '@deepseek-ai/dsh-llm/types'
+ import type {} from '@deepseek-ai/dsh-agent-preset-registry/types'
+ import type {} from '@deepseek-ai/dsh-permission-presets/types'
  import type {} from '@deepseek-ai/dsh-settings/types'
 +// dsh-skill declares `skills/change` in its package root (no `/types`
 +// subpath); the type-only import carries that declaration without pulling the
-+// host service into the emitted assembly.
++// Host service into the emitted assembly.
 +import type {} from '@deepseek-ai/dsh-skill'
  import type {} from '@deepseek-ai/dsh-user-approval'
  import type {} from '@deepseek-ai/dsh-user-questions'
  export type {} from '@deepseek-ai/dsh-api-session-controller/types'
 diff --git a/packages/api/remotes/src/remote-events.ts b/packages/api/remotes/src/remote-events.ts
-index 815a7b66a0..45fd8885f1 100644
+index 115cbff..9bcf036 100644
 --- a/packages/api/remotes/src/remote-events.ts
 +++ b/packages/api/remotes/src/remote-events.ts
-@@ -7,6 +7,7 @@
-  */
- 
+@@ -9,6 +9,11 @@
  import type {} from '@deepseek-ai/dsh-api-session-controller/remote-events'
+ import type {} from '@deepseek-ai/dsh-permission-presets/types'
+ import type {} from '@deepseek-ai/dsh-plugin-manager/types'
++// dsh-skill declares `skills/change` on its package root (it publishes no
++// `./types` subpath); the type-only import carries that declaration into this
++// allowlist's compilation face without pulling the Host service into the
++// emitted assembly.
 +import type {} from '@deepseek-ai/dsh-skill'
  import type { TypertForwardableEventEntry } from '@deepseek-ai/dsh-typert-protocol'
  
  /**
-@@ -31,5 +32,6 @@ export const API_REMOTE_FORWARDED_EVENTS = [
-   { event: 'cordis/inspect-query-resolved', mode: 'emit' },
-   { event: 'llm/adapters-updated', mode: 'emit' },
+@@ -38,5 +43,6 @@ export const API_REMOTE_FORWARDED_EVENTS = [
+   { event: 'plugin-manager/install-log', mode: 'emit' },
+   { event: 'plugin-manager/install-state', mode: 'emit' },
    { event: 'settings/document-updated', mode: 'emit' },
 +  { event: 'skills/change', mode: 'emit' },
    { event: 'user-questions/request', mode: 'waterfall' },
  ] as const satisfies readonly TypertForwardableEventEntry[]
 diff --git a/packages/api/remotes/tsconfig.client.json b/packages/api/remotes/tsconfig.client.json
-index 56f664d499..f0cb0690c5 100644
+index 96ad6d9..246a099 100644
 --- a/packages/api/remotes/tsconfig.client.json
 +++ b/packages/api/remotes/tsconfig.client.json
-@@ -54,6 +54,9 @@
+@@ -59,6 +59,9 @@
      {
        "path": "../../settings/settings"
      },
@@ -95,10 +102,10 @@ index 56f664d499..f0cb0690c5 100644
        "path": "../../subagent/subagent"
      },
 diff --git a/packages/api/remotes/tsconfig.host.json b/packages/api/remotes/tsconfig.host.json
-index 65fca35ee0..09adc86f8f 100644
+index 453e76f..e57b6b5 100644
 --- a/packages/api/remotes/tsconfig.host.json
 +++ b/packages/api/remotes/tsconfig.host.json
-@@ -39,6 +39,9 @@
+@@ -44,6 +44,9 @@
      {
        "path": "../../settings/settings"
      },
@@ -109,27 +116,28 @@ index 65fca35ee0..09adc86f8f 100644
        "path": "../../core/scope"
      },
 diff --git a/packages/client/ui-skill/src/client/index.ts b/packages/client/ui-skill/src/client/index.ts
-index 44712b7286..edb1b6c5c3 100644
+index 2b6cd12..f33de14 100644
 --- a/packages/client/ui-skill/src/client/index.ts
 +++ b/packages/client/ui-skill/src/client/index.ts
-@@ -184,6 +184,12 @@ export function apply(ctx: ClientContext): void {
+@@ -228,6 +228,13 @@ export function apply(ctx: ClientContext): void {
    // A preset decides which skill providers an agent reads, so a switched
    // session's cached catalog belongs to the composition it no longer runs.
    ctx.remote.$on('agent-preset/selected', invalidate)
-+  // A provider-side catalog change (for example a scoped skill policy) never
-+  // touches the per-session RPC cache above; the registry's `skills/change`
-+  // invalidation is the host's announcement that every cached snapshot is
-+  // stale. The event carries no session address, so clear all sessions — the
-+  // same cost model as `connection/reset`, with lazy refetch on next use.
++  // A provider- or runtime-side catalog change (a scoped policy, a new skill
++  // file) never touches the per-session RPC cache above; the registry's
++  // `skills/change` invalidation is the Host's announcement that every cached
++  // snapshot is stale. The event carries no session address, so clear all
++  // sessions — the same cost model as `connection/reset`, with lazy refetch on
++  // the next use.
 +  ctx.remote.$on('skills/change', clearAll)
    ctx.on('connection/reset', clearAll)
    ctx.effect(() => {
      const unregister = inputTriggers.registerSource(source)
 diff --git a/packages/client/ui-skill/tests/browser-plugin.client.spec.ts b/packages/client/ui-skill/tests/browser-plugin.client.spec.ts
-index 1c812e460e..a8cc04b119 100644
+index ead382b..01ffb52 100644
 --- a/packages/client/ui-skill/tests/browser-plugin.client.spec.ts
 +++ b/packages/client/ui-skill/tests/browser-plugin.client.spec.ts
-@@ -290,6 +290,21 @@ describe('catalog cache', () => {
+@@ -363,6 +363,22 @@ describe('catalog cache', () => {
      await source.candidates(proj('s2'), req(''))
      expect(payloads).toHaveLength(4)
    })
@@ -140,9 +148,10 @@ index 1c812e460e..a8cc04b119 100644
 +    await source.candidates(proj('s1'), req(''))
 +    await source.candidates(proj('s2'), req(''))
 +    expect(payloads).toHaveLength(2)
-+    // The host registry announces provider-side catalog changes through
-+    // skills/change; the picker source must treat every session snapshot as
-+    // stale, exactly like a connection reset.
++    // The Host registry announces provider- and runtime-side catalog changes
++    // through skills/change; the picker source must treat every session
++    // snapshot as stale, exactly like a connection reset. The event carries no
++    // session address, so all keys clear and refetch lazily.
 +    remote.emit('skills/change', [])
 +    await source.candidates(proj('s1'), req(''))
 +    await source.candidates(proj('s2'), req(''))
@@ -152,10 +161,10 @@ index 1c812e460e..a8cc04b119 100644
  
  describe('lexicon', () => {
 diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml
-index 828cd5971a..430c0454b7 100644
+index 5a01769..29c826e 100644
 --- a/pnpm-lock.yaml
 +++ b/pnpm-lock.yaml
-@@ -740,6 +740,9 @@ importers:
+@@ -1182,6 +1182,9 @@ importers:
        '@deepseek-ai/dsh-settings':
          specifier: workspace:^
          version: link:../../settings/settings
@@ -166,5 +175,5 @@ index 828cd5971a..430c0454b7 100644
          specifier: workspace:^
          version: link:../../subagent/subagent
 -- 
-2.54.0
+2.39.5
 

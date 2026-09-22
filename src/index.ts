@@ -4,31 +4,34 @@
  * Provides `ctx.skillManager` — the scoped enable/disable registry with the
  * session > workspace > global override relationship — and registers:
  *
- *   1. a `skills-manager` settings namespace holding ALL scopes' overrides
- *      (global / workspaces / sessions), so the browser reads and writes them
- *      through the existing settings transport;
+ *   1. the `skills-manager` profile entry's own volatile Config fields
+ *      (`global` / `workspaces` / `sessions`) as the override store, so the
+ *      browser reads and writes them through dsh's settings Remote and the
+ *      plugin re-reads them on `loader/volatile-update`;
  *   2. a skill provider on each agent-preset standing layer (same layer as
  *      that preset's filesystem provider, rank 50) so disabled skills drop
  *      out of the model catalog and human `/name` invocation;
  *   3. a plugin HTTP list route the browser fetches (host `ctx.skills.list`
  *      already exposes `source` and `{ cwd }`; no first-party RPC extension).
+ *
+ * dsh 0.1.7 absorbed the previous runtime settings namespace and the plugin's
+ * private `/skills-manager` RPC channel: the profile entry's Config is the
+ * namespace, `ctx.settings` persists edits to the profile patch, and the
+ * browser reaches it through `ctx.configForms` / `ctx.remote.settings`.
  */
 
-import { Service, type Context } from '@deepseek-ai/cordis'
+import { Service, type Context, type Volatile } from '@deepseek-ai/cordis'
 import Schema from '@deepseek-ai/schemastery'
 import type { SkillCandidate, SkillDefinition, SkillProvider, SkillProviderControl } from '@deepseek-ai/dsh-skill'
 import { createScope } from '@deepseek-ai/dsh-scope'
-// Type-only: pulls `ctx.settings` into the Context merge for this program.
-import type { SettingsNamespace } from '@deepseek-ai/dsh-settings'
+// Type-only: pulls `ctx.on('loader/volatile-update')` and the Loader entry id
+// into this program's event/context faces.
+import type {} from '@deepseek-ai/cordis-plugin-loader'
 
 import {
   disabledSkillNames,
-  explicitOverrides,
   resolveSkillState,
-  withOverride,
-  withoutOverride,
   type ResolvedSkillState,
-  type ScopeId,
   type ScopeView,
   type SkillStateStoreData,
 } from './core/scope.ts'
@@ -41,20 +44,9 @@ import {
   toSkillsListResponse,
 } from './core/skills-http.ts'
 import {
-  fromStoreData,
   normalizeSection,
-  SETTINGS_NAMESPACE,
   toStoreData,
 } from './core/settings-schema.ts'
-import {
-  applyOverridesRequest,
-  OVERRIDES_CHANNEL,
-  OVERRIDES_ENDPOINTS,
-  parseOverridesApplyRequest,
-  parseOverridesResetRequest,
-  resetScopeRequest,
-  type OverridesRpcResult,
-} from './core/overrides-rpc.ts'
 
 export { sessionIdOf } from './core/session-id.ts'
 export { SKILLS_ENDPOINT } from './core/skills-http.ts'
@@ -71,6 +63,12 @@ export interface Config {
   providerName?: string
   /** Rank for enforcement blocks (default ENFORCE_RANK). */
   enforceRank?: number
+  /** Global scope overrides (`<skill>` -> enabled). Live: the settings form edits it. */
+  global: Volatile<Record<string, boolean>>
+  /** Per-workspace overrides (`<path>` -> `<skill>` -> enabled). Live. */
+  workspaces: Volatile<Record<string, Record<string, boolean>>>
+  /** Per-session overrides (`<session id>` -> `<skill>` -> enabled). Live. */
+  sessions: Volatile<Record<string, Record<string, boolean>>>
 }
 
 /** A resolved skill row as consumed by the client UI. */
@@ -87,9 +85,16 @@ interface StandingBind {
   readonly dispose: () => void
 }
 
+/** One retained preset generation; dispose it once the bind no longer needs it. */
+interface StandingLease {
+  readonly key: object
+  [Symbol.asyncDispose](): Promise<void>
+}
+
 interface AgentPresetsFace {
   list(): Promise<readonly { id: string; broken?: string }[]>
-  standingKeyFor(id?: string): Promise<object>
+  /** Retain the standing generation for `id` (the default when omitted) and return its scope key. */
+  acquireScope(id?: string): Promise<StandingLease>
 }
 
 /** Minimal structural face for the webServer route handler inputs. */
@@ -107,12 +112,6 @@ interface WebServerFace {
   register(route: { kind: 'exact'; path: string; handler: (req: WebRequest, res: WebResponse) => void }): () => void
 }
 
-interface ConnectionRpcFace {
-  rpc?: {
-    handle(channel: string, handler: (endpoint: string, payload: unknown) => Promise<OverridesRpcResult>): () => void
-  }
-}
-
 declare module '@deepseek-ai/cordis' {
   interface Context {
     skillManager: SkillManagerService
@@ -120,10 +119,21 @@ declare module '@deepseek-ai/cordis' {
 }
 
 export class SkillManagerService extends Service {
-  static inject = ['skills', 'settings']
+  static inject = ['skills']
+
+  /** Live override store; volatility keeps every edit in the settings form. */
+  static Config = Schema.object({
+    providerName: Schema.string(),
+    enforceRank: Schema.number(),
+    global: Schema.dict(Schema.boolean()).default({}).volatile(),
+    workspaces: Schema.dict(Schema.dict(Schema.boolean())).default({}).volatile(),
+    sessions: Schema.dict(Schema.dict(Schema.boolean())).default({}).volatile(),
+  })
 
   private readonly providerName: string
   private readonly enforceRank: number
+  /** Resolved plugin config; its volatile store fields are live references. */
+  private readonly config: Config
 
   private store: SkillStateStoreData = toStoreData({})
   private readonly listeners = new Set<() => void>()
@@ -131,40 +141,25 @@ export class SkillManagerService extends Service {
   private readonly providerControls = new Set<SkillProviderControl>()
   private readonly standingBinds = new Map<string, StandingBind>()
   private globalFallbackDispose: (() => void) | undefined
-  private settingsScope?: {
-    get(): unknown
-    watch(cb: (next: unknown, prev: unknown) => void | Promise<void>): () => void
-    replace(section: object): Promise<void>
-  }
 
-  constructor(ctx: Context, config: Config = {}) {
+  constructor(ctx: Context, config: Config) {
     super(ctx, 'skillManager')
+    this.config = config
     this.providerName = config.providerName ?? ENFORCE_PROVIDER
     this.enforceRank = config.enforceRank ?? ENFORCE_RANK
   }
 
   async *[Service.init]() {
-    const schema = Schema.object({
-      global: Schema.dict(Schema.boolean()),
-      workspaces: Schema.dict(Schema.dict(Schema.boolean())),
-      sessions: Schema.dict(Schema.dict(Schema.boolean())),
-    })
-    // dsh 0.1.2 serves every registered settings namespace to the Web
-    // settings plane; no opt-in or dsh patch is needed.
-    const registerOptions = { applies: 'live' } as const
-    this.settingsScope = this.ctx.settings.register(
-      SETTINGS_NAMESPACE as SettingsNamespace,
-      schema,
-      registerOptions,
-    )
-
-    this.syncFromSettings()
-    const unwatch = this.settingsScope.watch(() => {
-      this.syncFromSettings()
+    this.syncFromConfig()
+    // The settings form writes into this plugin's own profile entry, so a live
+    // edit arrives as a Loader volatile merge rather than a watched namespace.
+    // Re-resolve the store, invalidate every live catalog, and rebind when the
+    // preset roster changed with the same edit.
+    this.ctx.on('loader/volatile-update', () => {
+      this.syncFromConfig()
       this.emit()
       void this.syncStandingBinds()
     })
-    yield unwatch
 
     yield () => {
       this.disposeAllBinds()
@@ -180,20 +175,6 @@ export class SkillManagerService extends Service {
         handler: (req, res) => { void this.handleSkillsHttp(req, res) },
       })
       yield disposeRoute
-    }
-
-    // Remote-browser persistence. `connection.rpc.handle` registers a physical
-    // route that applies dsh's own Host/Origin trust fence and browser session
-    // authentication before dispatching, so this is the same trust boundary as
-    // the `/api` RPC — not an unauthenticated webServer write route. Headless
-    // compositions without a connection service skip the channel and keep the
-    // loopback settings-scope behavior.
-    const connection = this.ctx.get('connection') as ConnectionRpcFace | undefined
-    if (connection?.rpc !== undefined) {
-      const disposeRpc = connection.rpc.handle(OVERRIDES_CHANNEL, (endpoint, payload) => {
-        return this.handleOverridesRpc(endpoint, payload)
-      })
-      yield disposeRpc
     }
   }
 
@@ -240,14 +221,19 @@ export class SkillManagerService extends Service {
 
     for (const id of ids) {
       try {
-        const key = await presets.standingKeyFor(id)
+        const lease = await presets.acquireScope(id)
+        const key = lease.key
         const bound = this.standingBinds.get(id)
-        if (!shouldRebindStanding(bound?.key, key)) continue
+        if (!shouldRebindStanding(bound?.key, key)) {
+          await lease[Symbol.asyncDispose]()
+          continue
+        }
         bound?.dispose()
         const minted = createScope(this.ctx, key)
         const skills = minted.ctx.get('skills') as { registerProvider: (create: (control: SkillProviderControl) => SkillProvider) => () => void } | undefined
         if (skills === undefined) {
           await minted.dispose()
+          await lease[Symbol.asyncDispose]()
           this.ctx.logger.warn(`skills-manager: no skills service on standing scope "${id}"`)
           continue
         }
@@ -261,6 +247,9 @@ export class SkillManagerService extends Service {
           dispose: () => {
             unregister()
             void minted.dispose()
+            // The lease kept this preset generation alive for the provider
+            // above; release it once the registration is gone.
+            void lease[Symbol.asyncDispose]()
           },
         })
       } catch (error) {
@@ -291,8 +280,12 @@ export class SkillManagerService extends Service {
     this.disposeGlobalFallback()
   }
 
-  private syncFromSettings() {
-    this.store = toStoreData(normalizeSection(this.settingsScope?.get()))
+  private syncFromConfig() {
+    this.store = toStoreData(normalizeSection({
+      global: this.config.global.get(),
+      workspaces: this.config.workspaces.get(),
+      sessions: this.config.sessions.get(),
+    }))
   }
 
   private listBlocks(cwd?: string, sessionId?: string) {
@@ -328,14 +321,24 @@ export class SkillManagerService extends Service {
     return disabledSkillNames(this.store, { workspacePath: cwd, sessionId })
   }
 
-  /** Default preset's standing scope key, when a preset roster is mounted. */
-  private async standingScope(): Promise<object | undefined> {
+  /**
+   * Run `read` with the default preset's standing scope key, when a roster is
+   * mounted. The key is borrowed from a retained generation lease that is
+   * released as soon as the read settles, so a plain catalog read never keeps
+   * a preset generation alive by itself.
+   */
+  private async withStandingScope<T>(read: (scope: object | undefined) => Promise<T>): Promise<T> {
     const presets = this.ctx.get('agentPresets') as AgentPresetsFace | undefined
-    if (presets === undefined) return undefined
+    if (presets === undefined) return read(undefined)
     try {
-      return await presets.standingKeyFor()
+      const lease = await presets.acquireScope()
+      try {
+        return await read(lease.key)
+      } finally {
+        await lease[Symbol.asyncDispose]()
+      }
     } catch {
-      return undefined
+      return read(undefined)
     }
   }
 
@@ -350,8 +353,9 @@ export class SkillManagerService extends Service {
    */
   async list(view: ScopeView = {}): Promise<ResolvedSkillRow[]> {
     await this.syncStandingBinds()
-    const scope = await this.standingScope()
-    const summaries = await this.ctx.skills.list({ cwd: view.workspacePath, scope })
+    const summaries = await this.withStandingScope(
+      scope => this.ctx.skills.list({ cwd: view.workspacePath, scope }),
+    )
     const rows: ResolvedSkillRow[] = []
     for (const summary of summaries) {
       rows.push({
@@ -374,8 +378,9 @@ export class SkillManagerService extends Service {
     await this.syncStandingBinds()
     if (this.standingBinds.size === 0 && this.globalFallbackDispose === undefined) return false
     if (view.sessionId !== undefined && view.workspacePath === undefined) return this.standingBinds.size > 0
-    const scope = await this.standingScope()
-    const summaries = await this.ctx.skills.list({ cwd: view.workspacePath, scope })
+    const summaries = await this.withStandingScope(
+      scope => this.ctx.skills.list({ cwd: view.workspacePath, scope }),
+    )
     const disabled = this.disabledNamesFor(view.workspacePath, view.sessionId)
     return disabled.every((name) => {
       const summary = summaries.find(entry => entry.name === name)
@@ -388,74 +393,6 @@ export class SkillManagerService extends Service {
     return resolveSkillState(this.store, name, view)
   }
 
-  /** Set (or clear, when `enabled` is undefined) one override in one scope. */
-  async setState(scope: ScopeId, name: string, enabled: boolean | undefined): Promise<void> {
-    this.store = enabled === undefined
-      ? withoutOverride(this.store, scope, name)
-      : withOverride(this.store, scope, name, enabled)
-    await this.persistAll()
-    this.emit()
-  }
-
-  /** Clear every override in one scope. */
-  async reset(scope: ScopeId): Promise<void> {
-    const overrides = explicitOverrides(this.store, scope)
-    for (const name of overrides.keys()) {
-      this.store = withoutOverride(this.store, scope, name)
-    }
-    await this.persistAll()
-    this.emit()
-  }
-
-  /** Dispatch one `overrides/*` RPC endpoint from the remote browser fallback. */
-  private async handleOverridesRpc(endpoint: string, payload: unknown): Promise<OverridesRpcResult> {
-    if (endpoint === OVERRIDES_ENDPOINTS.get) {
-      return { ok: true, value: fromStoreData(this.store) }
-    }
-    if (endpoint === OVERRIDES_ENDPOINTS.apply) {
-      const request = parseOverridesApplyRequest(payload)
-      if (request === undefined) {
-        return {
-          ok: false,
-          error: {
-            code: 'skills-manager/bad-request',
-            message: 'invalid overrides/apply payload',
-            details: {},
-          },
-        }
-      }
-      this.store = applyOverridesRequest(this.store, request)
-      await this.persistAll()
-      this.emit()
-      return { ok: true, value: fromStoreData(this.store) }
-    }
-    if (endpoint === OVERRIDES_ENDPOINTS.reset) {
-      const request = parseOverridesResetRequest(payload)
-      if (request === undefined) {
-        return {
-          ok: false,
-          error: {
-            code: 'skills-manager/bad-request',
-            message: 'invalid overrides/reset payload',
-            details: {},
-          },
-        }
-      }
-      this.store = resetScopeRequest(this.store, request.scope)
-      await this.persistAll()
-      this.emit()
-      return { ok: true, value: fromStoreData(this.store) }
-    }
-    return {
-      ok: false,
-      error: {
-        code: 'skills-manager/bad-endpoint',
-        message: `unknown endpoint ${String(endpoint)}`,
-        details: {},
-      },
-    }
-  }
-
   /** Snapshot of the full store (for tests and diagnostics). */
   getStoreData(): SkillStateStoreData {
     return this.store
@@ -465,10 +402,6 @@ export class SkillManagerService extends Service {
   subscribe(listener: () => void): () => void {
     this.listeners.add(listener)
     return () => this.listeners.delete(listener)
-  }
-
-  private async persistAll() {
-    await this.settingsScope?.replace(fromStoreData(this.store))
   }
 
   private emit() {
