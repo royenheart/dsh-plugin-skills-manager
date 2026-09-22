@@ -1,12 +1,16 @@
 /**
  * Client (browser) half of the skills-manager plugin.
  *
- * Data flow (no custom Typert Remote):
- *   - OVERRIDES: `ctx.settingsScope.bind({ namespace: 'skills-manager' })`, the
- *     same settings transport every preference row uses;
+ * Data flow:
+ *   - OVERRIDES: `ctx.configForms.get('skills-manager')`, the official
+ *     settings form for this plugin's own profile entry. On a non-loopback
+ *     page dsh keeps that form process-local, so the client falls back to the
+ *     official `ctx.remote.settings` Remote (describe + update) — the same
+ *     authenticated settings RPC every settings page uses, with no plugin
+ *     channel of its own;
  *   - SKILL LIST: GET the plugin HTTP route (host `ctx.skills.list` already
- *     has `source` and `{ cwd }`). Falls back to first-party `skill.list` when
- *     that route is missing.
+ *     has `source` and `{ cwd }`). Falls back to the official session-addressed
+ *     `ctx.remote.skills.list` when that route is missing.
  *
  * Two dsh patches remain for UX only (workspace overflow + `/` picker
  * freshness). Enforcement lives on each preset standing layer and does not
@@ -16,8 +20,8 @@
  * Surfaces:
  *   - `settings.section` page for GLOBAL skill settings and a workspace tab
  *     (the workspace list comes from `ctx.workspaces`, so no dsh slot);
- *   - `sidebar.workspaces.entry` per-workspace overflow-menu entry, when the
- *     host dsh declares that slot (current dev does; standard rc.8 does not);
+ *   - `sidebar.workspaces.entry` per-workspace overflow-menu entry (patch
+ *     0001 declares the slot);
  *   - `conversation.view` tab ("技能") beside the trajectory tab for
  *     EXISTING sessions;
  *   - `conversation.input.right` trigger beside the model selector for a
@@ -26,22 +30,26 @@
 
 import * as React from 'react'
 import type { Context } from '@deepseek-ai/cordis'
-import { IconSkillOutline16, IconWarningOutline16, Toast } from '@deepseek-ai/dsh-client-ui-primitives'
-// The `Context.locale` / `Context.slots` / `Context.settingsScope` /
-// `Context.sessions` client-side augmentations live in each package's
-// `./client` types subpath (not the root).
+import { IconSkillOutlineRegular, IconWarningOutlineRegular, Toast } from '@deepseek-ai/dsh-client-ui-primitives'
+// The `Context.locale` / `Context.slots` / `Context.configForms` /
+// `Context.remote` / `Context.sessions` client-side augmentations live in each
+// package's `./client` types subpath (not the root).
 import type {} from '@deepseek-ai/dsh-client-locale/client'
-import type {} from '@deepseek-ai/dsh-client-runtime/client'
+import type {} from '@deepseek-ai/dsh-api-session-controller/client'
+import type {} from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
+// Type-only: pulls the SlotRegistry service merge (ctx.slots).
+import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-slots'
+import type {} from '@deepseek-ai/dsh-api-remotes/client'
 
 import { dictionaries, NAMESPACE } from './locales/index.ts'
 import type { SkillManagerKey } from './locales/keys.ts'
-import { normalizeSection, resetScopeInSection, setOverrideInSection, setOverridesInSection, SETTINGS_NAMESPACE, toStoreData, type SkillsManagerSection } from './core/settings-schema.ts'
-import { allOverrideNames, EMPTY_STORE, resolveSkillState, type ScopeId, type ScopeKind, type SkillStateStoreData } from './core/scope.ts'
+import { normalizeSection, resetScopeInSection, setOverrideInSection, setOverridesInSection, SETTINGS_NAMESPACE, fromStoreData, toStoreData, type SkillsManagerSection } from './core/settings-schema.ts'
+import { allOverrideNames, EMPTY_STORE, resolveSkillState, type ScopeKind, type SkillStateStoreData } from './core/scope.ts'
 import { isGlobalSource, isManagedSource } from './core/skill-filter.ts'
-import { OVERRIDES_CHANNEL, OVERRIDES_ENDPOINTS } from './core/overrides-rpc.ts'
 import { SKILLS_ENDPOINT, type SkillsListResponse } from './core/skills-http.ts'
+import { remoteValue, type RemoteAnswer } from './core/remote-result.ts'
 
 // Merge the skills-manager namespace into the locale key map so
 // `ctx.locale.register('skills-manager', ...)` type-checks.
@@ -65,49 +73,62 @@ function announceOnce(key: string): boolean {
   return true
 }
 
-/** The settings-scope face this client consumes. */
-interface BoundScope {
-  getSnapshot(): { status: string; value?: SkillsManagerSection }
+/** The official per-entry settings form this client consumes (`ctx.configForms.get`). */
+interface ConfigFormFace {
+  getSnapshot(): { status: string; value?: SkillsManagerSection; revision?: number }
   subscribe(listener: () => void): () => void
-  set(field: string, value: unknown): Promise<void>
-  unset(field: string): Promise<void>
+  set(field: string, value: unknown): Promise<boolean>
+  unset(field: string): Promise<boolean>
 }
 
-/** Result shape returned by the connection RPC caller. */
-interface OverridesRpcResultLike {
-  readonly ok: boolean
-  readonly value?: unknown
-  readonly error?: { readonly code?: string; readonly message?: string }
-}
-
-/** The connection rpc face the remote-browser fallback calls through. */
-interface RpcOverridesCaller {
-  call(channel: string, endpoint: string, payload: unknown): Promise<OverridesRpcResultLike>
+/** One namespace row from the official settings Remote's `describe`. */
+interface SettingsNamespaceLike {
+  readonly ns: string
+  readonly value: unknown
+  readonly revision: number
 }
 
 /**
- * Remote-browser overrides fallback. On loopback the settings scope is used
- * and this hook stays inert. In memory mode (a non-loopback page) it probes
- * the plugin's authenticated `/skills-manager` RPC channel; success makes the
- * panel fully functional, failure reports `degraded` so the caller keeps the
- * existing compat banner and disables writes.
+ * The official `settings` Remote namespace (`ctx.remote.settings`). dsh resolves
+ * the Host persistence for this transport itself, so a non-loopback browser
+ * reaches the same profile-entry write path as a loopback one. Every method is
+ * a Typert `@Remote` unary call, so the answer is a `RemoteResult` envelope.
  */
-function useOverridesRpc(
-  scope: BoundScope,
-  rpc: RpcOverridesCaller | undefined,
+interface SettingsRemoteFace {
+  describe(): Promise<RemoteAnswer<{ readonly namespaces: readonly SettingsNamespaceLike[] }>>
+  update(
+    ns: string,
+    patch: Record<string, unknown>,
+    expectedRevision: number | undefined,
+  ): Promise<RemoteAnswer<SettingsNamespaceLike>>
+}
+
+/**
+ * Remote-browser overrides fallback. `ctx.configForms` keeps a non-loopback
+ * page process-local (its snapshot is `unavailable`), so on that arm this hook
+ * reads and writes the same settings namespace through the official settings
+ * Remote. Success makes the panel fully functional; failure reports `degraded`
+ * so the caller keeps the compat banner and disables writes.
+ */
+function useRemoteSettings(
+  form: ConfigFormFace,
+  remote: SettingsRemoteFace | undefined,
 ): {
   store: SkillStateStoreData
   ready: boolean
   degraded: boolean
-  mutate: (endpoint: string, payload: unknown) => Promise<boolean>
+  mutate: (field: string, value: unknown) => Promise<boolean>
 } {
-  const settingsUnavailable = scope.getSnapshot().status === 'unavailable'
+  const settingsUnavailable = form.getSnapshot().status === 'unavailable'
   const [store, setStore] = React.useState<SkillStateStoreData>(EMPTY_STORE)
   const [probe, setProbe] = React.useState<'idle' | 'loading' | 'ready' | 'failed'>('idle')
+  /** Revision of the last accepted namespace view; fences the next write. */
+  const revision = React.useRef<number | undefined>(undefined)
 
   React.useEffect(() => {
-    if (!settingsUnavailable || rpc === undefined) {
+    if (!settingsUnavailable || remote === undefined) {
       setStore(EMPTY_STORE)
+      revision.current = undefined
       setProbe('idle')
       return
     }
@@ -115,55 +136,62 @@ function useOverridesRpc(
     setProbe('loading')
     const load = async () => {
       try {
-        const result = await rpc.call(OVERRIDES_CHANNEL, OVERRIDES_ENDPOINTS.get, {})
+        // 0.1.7 answers `{ ok, value }`; a carrier that returns the bare
+        // describe view passes it through unchanged.
+        const view = remoteValue(await remote.describe())
+          ?.namespaces.find(candidate => candidate.ns === SETTINGS_NAMESPACE)
         if (cancelled) return
-        if (result.ok && result.value !== undefined) {
-          setStore(toStoreData(normalizeSection(result.value)))
+        if (view !== undefined) {
+          setStore(toStoreData(normalizeSection(view.value)))
+          revision.current = view.revision
           setProbe('ready')
         } else {
           setStore(EMPTY_STORE)
+          revision.current = undefined
           setProbe('failed')
         }
       } catch {
         if (!cancelled) {
           setStore(EMPTY_STORE)
+          revision.current = undefined
           setProbe('failed')
         }
       }
     }
     void load()
     return () => { cancelled = true }
-  }, [settingsUnavailable, rpc, scope])
+  }, [settingsUnavailable, remote, form])
 
-  const mutate = React.useCallback(async (endpoint: string, payload: unknown): Promise<boolean> => {
-    if (rpc === undefined) return false
+  const mutate = React.useCallback(async (field: string, value: unknown): Promise<boolean> => {
+    if (remote === undefined) return false
     try {
-      const result = await rpc.call(OVERRIDES_CHANNEL, endpoint, payload)
-      if (result.ok && result.value !== undefined) {
-        setStore(toStoreData(normalizeSection(result.value)))
-        setProbe('ready')
-        return true
-      }
-      return false
+      const view = remoteValue(
+        await remote.update(SETTINGS_NAMESPACE, { [field]: value }, revision.current),
+      )
+      if (view === undefined) return false
+      setStore(toStoreData(normalizeSection(view.value)))
+      revision.current = view.revision
+      setProbe('ready')
+      return true
     } catch {
       return false
     }
-  }, [rpc])
+  }, [remote])
 
   return {
     store,
     ready: probe === 'ready',
-    degraded: settingsUnavailable && (rpc === undefined || probe === 'failed'),
+    degraded: settingsUnavailable && (remote === undefined || probe === 'failed'),
     mutate,
   }
 }
 
-/** The skills RPC face this client consumes. */
-interface SkillsApiFace {
+/** The session-addressed skill catalog face the first-party fallback consumes (`ctx.remote.skills`). */
+interface SkillsRemoteFace {
   list(
-    request: { sessionId?: string; cwd?: string },
+    request: { sessionId: string },
     signal?: AbortSignal,
-  ): Promise<{ result: { ok: boolean; value?: { skills: readonly SkillEntry[] }; error?: { message?: string } } }>
+  ): Promise<RemoteAnswer<{ readonly skills: readonly SkillEntry[] }>>
 }
 
 interface SkillEntry {
@@ -175,7 +203,12 @@ interface SkillEntry {
   readonly source?: string
 }
 
-/** The sessions-service face we read the current session from (global discovery). */
+/**
+ * The sessions-service face we read the workspace link from. `current` is a
+ * legacy selection field: dsh 0.1.7 keeps Session selection in the workspace
+ * view, so the list snapshot carries only `byId` and the global page falls back
+ * to a session-less list request.
+ */
 interface SessionsFace {
   list: {
     getSnapshot(): { current?: string; byId?: Record<string, { cwd?: string }> }
@@ -220,23 +253,23 @@ async function fetchPluginSkillList(
 }
 
 // 声明插件注入的服务 (Cordis guard: 直接访问 ctx.<name> 必须先声明 inject)。
-export const inject = ['locale', 'settingsScope', 'slots', 'connection', 'sessions', 'workspaces']
+export const inject = ['locale', 'configForms', 'slots', 'remote', 'sessions', 'workspaces']
 
 export function apply(ctx: Context): void {
   ctx.locale.register(NAMESPACE, dictionaries)
   const t = ctx.locale.bind(NAMESPACE) as unknown as Translate
 
-  const scope = ctx.settingsScope.bind({ namespace: SETTINGS_NAMESPACE, decode: normalizeSection }) as unknown as BoundScope
-  // The browser reaches the skills RPC through the connection service's api face
-  // (the same `ctx.get('connection').api.skills` the `/`-trigger picker uses).
-  // The connection service also exposes the generic rpc caller used by the
-  // remote-browser overrides fallback.
-  const connection = ctx.get('connection') as unknown as {
-    api?: { skills?: SkillsApiFace }
-    rpc?: RpcOverridesCaller
-  } | undefined
-  const api = connection?.api
-  const rpc = connection?.rpc
+  // The plugin's profile entry IS its settings namespace, so the official
+  // per-entry form is the loopback transport. On a non-loopback page that form
+  // reports `unavailable` and the panel switches to the official settings
+  // Remote (see `useRemoteSettings`).
+  const scope = ctx.configForms.get(SETTINGS_NAMESPACE) as unknown as ConfigFormFace
+  // Official Remote namespaces: `settings` for the overrides fallback and
+  // `skills` for the session-addressed first-party catalog.
+  const remote = ctx.remote as unknown as {
+    settings?: SettingsRemoteFace
+    skills?: SkillsRemoteFace
+  }
 
   // The current session, for global-scope discovery. Defensive: the runtime
   // always provides it, but a minimal mount may not.
@@ -260,10 +293,16 @@ export function apply(ctx: Context): void {
 
   injectStyles()
 
-  registerSettingsSection(slots, t, scope, api, rpc, sessions, workspaces)
-  registerSessionTab(slots, t, scope, api, rpc, sessions)
-  registerNewSessionControl(slots, t, scope, api, rpc, sessions)
-  registerWorkspaceEntry(slots, t, scope, api, rpc, sessions)
+  registerSettingsSection(slots, t, scope, remote, sessions, workspaces)
+  registerSessionTab(slots, t, scope, remote, sessions)
+  registerNewSessionControl(slots, t, scope, remote, sessions)
+  registerWorkspaceEntry(slots, t, scope, remote, sessions)
+}
+
+/** The Remote namespaces every panel reads through. */
+interface RemoteFaces {
+  readonly settings?: SettingsRemoteFace
+  readonly skills?: SkillsRemoteFace
 }
 
 function SkillPanel(props: {
@@ -272,13 +311,12 @@ function SkillPanel(props: {
   scopeKey?: string
   sessionId?: string
   t: Translate
-  scope: BoundScope
-  api?: { skills?: SkillsApiFace }
-  rpc?: RpcOverridesCaller
+  scope: ConfigFormFace
+  remote?: RemoteFaces
   sessions?: SessionsFace
 }): React.ReactElement {
-  const { title, scopeKind, scopeKey, sessionId, t, scope, api, rpc, sessions } = props
-  const rpcFallback = useOverridesRpc(scope, rpc)
+  const { title, scopeKind, scopeKey, sessionId, t, scope, remote, sessions } = props
+  const settingsFallback = useRemoteSettings(scope, remote?.settings)
   const [, force] = React.useReducer((n: number) => n + 1, 0)
   const [entries, setEntries] = React.useState<readonly SkillEntry[]>([])
   const [newName, setNewName] = React.useState('')
@@ -341,9 +379,15 @@ function SkillPanel(props: {
   const listingFallback = listingFresh ? loadedListingFallback : 'none'
 
   React.useEffect(() => {
+    // The plugin HTTP list is standing-scope addressed, so the global page can
+    // query it without a Session: dsh 0.1.7's Session list snapshot carries no
+    // selection field, and an empty request resolves the default standing
+    // scope. A session-addressed request is used when a session id is known.
     const primaryRequest = scopeKind === 'workspace'
       ? (discoveryCwd === undefined ? undefined : { cwd: discoveryCwd })
-      : (discoverySessionId === undefined ? undefined : { sessionId: discoverySessionId })
+      : scopeKind === 'global'
+        ? (discoverySessionId === undefined ? {} : { sessionId: discoverySessionId })
+        : (discoverySessionId === undefined ? undefined : { sessionId: discoverySessionId })
     if (primaryRequest === undefined) {
       setEntries([])
       setLoadedListingFallback('none')
@@ -367,24 +411,32 @@ function SkillPanel(props: {
         return
       }
       setEnforcementOk(undefined)
-      const primary = await api?.skills?.list(primaryRequest, controller.signal).catch(() => undefined)
+      // Official session-addressed catalog: user-invocable skills without a
+      // source string, so every row takes the `sourceMissing` fallback below
+      // (shown, with the source-compat notice). The answer is a RemoteResult.
+      const primaryAnswer = discoverySessionId === undefined
+        ? undefined
+        : await remote?.skills?.list({ sessionId: discoverySessionId }, controller.signal).catch(() => undefined)
+      const primary = remoteValue(primaryAnswer)
       if (controller.signal.aborted) return
-      if (primary?.result.ok && primary.result.value) {
-        setEntries(primary.result.value.skills)
+      if (primary !== undefined) {
+        setEntries(primary.skills)
         setLoadedListingFallback('none')
         setLoadedListingKey(listingKey)
         return
       }
-      // Fallback when the plugin HTTP route is missing and first-party list
-      // rejects `{ cwd }`: reuse an attached session under the same workspace.
+      // Fallback when the plugin HTTP route is missing and the primary list
+      // cannot address this scope: reuse an attached session under the same
+      // workspace.
       if (scopeKind === 'workspace' && discoveryCwd !== undefined && sessions) {
         const byId = sessions.list.getSnapshot().byId ?? {}
         for (const [fallbackSessionId, info] of Object.entries(byId)) {
           if (info?.cwd !== discoveryCwd) continue
-          const fallback = await api?.skills?.list({ sessionId: fallbackSessionId }, controller.signal).catch(() => undefined)
+          const fallbackAnswer = await remote?.skills?.list({ sessionId: fallbackSessionId }, controller.signal).catch(() => undefined)
+          const fallback = remoteValue(fallbackAnswer)
           if (controller.signal.aborted) return
-          if (fallback?.result.ok && fallback.result.value) {
-            setEntries(fallback.result.value.skills)
+          if (fallback !== undefined) {
+            setEntries(fallback.skills)
             setLoadedListingFallback('session')
             setLoadedListingKey(listingKey)
             return
@@ -399,27 +451,20 @@ function SkillPanel(props: {
     }
     void load()
     return () => controller.abort()
-  }, [api, scopeKind, discoverySessionId, discoveryCwd, sessions, listingEpoch])
+  }, [remote, scopeKind, discoverySessionId, discoveryCwd, sessions, listingEpoch])
 
   const snapshot = scope.getSnapshot()
   const section = snapshot.value ?? {}
   const settingsUnavailable = snapshot.status === 'unavailable'
-  // On a non-loopback page the settings scope is memory-mode/unavailable; when
-  // the authenticated RPC fallback is ready, it supplies the store instead.
-  const store = settingsUnavailable ? rpcFallback.store : toStoreData(section)
+  // On a non-loopback page the settings form is memory-mode/unavailable; when
+  // the official settings Remote fallback is ready, it supplies the store and
+  // the section every write is computed from.
+  const store = settingsUnavailable ? settingsFallback.store : toStoreData(section)
+  const writeSection = settingsUnavailable ? fromStoreData(settingsFallback.store) : section
 
-  // Concrete scope id for RPC writes. Global is always valid; workspace and
-  // session scopes must name their key, otherwise there is nothing to persist.
-  const sessionScopeKey = scopeKey ?? sessionId
-  const scopeId: ScopeId | undefined = scopeKind === 'global'
-    ? { kind: 'global' }
-    : scopeKind === 'workspace'
-      ? (scopeKey !== undefined ? { kind: 'workspace', key: scopeKey } : undefined)
-      : (sessionScopeKey !== undefined ? { kind: 'session', key: sessionScopeKey } : undefined)
-
-  // Writes stay disabled while the settings namespace is unavailable AND the
-  // RPC fallback has not proven ready (or has no concrete scope to write to).
-  const writesDisabled = settingsUnavailable && (!rpcFallback.ready || scopeId === undefined)
+  // Writes stay disabled while the settings form is unavailable AND the
+  // settings Remote fallback has not proven ready.
+  const writesDisabled = settingsUnavailable && !settingsFallback.ready
 
   // The session scope's workspace link is the session's own cwd (a session
   // belongs to exactly one workspace). Without it the chain is session -> global
@@ -444,7 +489,7 @@ function SkillPanel(props: {
     || (enforcementOk === undefined && entries.some(entry => !resolveSkillState(store, entry.name, view).enabled))
   )
   const degradations: { key: string; text: string }[] = []
-  if (settingsUnavailable && rpcFallback.degraded) degradations.push({ key: 'settings', text: t('compat.settings') })
+  if (settingsUnavailable && settingsFallback.degraded) degradations.push({ key: 'settings', text: t('compat.settings') })
   if (sourceMissing) degradations.push({ key: 'source', text: t('compat.source') })
   if (scopeKind === 'workspace' && listingFallback !== 'none') degradations.push({ key: 'cwd', text: t('compat.cwd') })
   if (denyBroken) degradations.push({ key: 'deny', text: t('compat.deny') })
@@ -494,23 +539,21 @@ function SkillPanel(props: {
     state: resolveSkillState(store, name, view),
   }))
 
-  // Persist one RPC mutation and refresh the skill listing (enforcement state
-  // may have changed host-side).
-  const rpcWrite = async (endpoint: string, payload: unknown) => {
-    const ok = await rpcFallback.mutate(endpoint, payload)
-    if (ok) bumpListing()
+  // Persist one field write through whichever official transport is live, and
+  // refresh the skill listing after a fallback write (the settings form's own
+  // subscription already bumps it on the loopback arm).
+  const persist = (field: string, value: unknown) => {
+    if (!settingsUnavailable) {
+      scope.set(field, value).catch(() => {})
+      return
+    }
+    void settingsFallback.mutate(field, value).then((ok) => { if (ok) bumpListing() })
   }
 
   const toggle = (name: string, enabled: boolean) => {
     if (writesDisabled) return
-    if (settingsUnavailable) {
-      if (scopeId !== undefined) {
-        void rpcWrite(OVERRIDES_ENDPOINTS.apply, { scope: scopeId, set: { [name]: enabled } })
-      }
-      return
-    }
-    const { field, value } = setOverrideInSection(section, scopeKind, scopeKey ?? sessionId, name, enabled)
-    scope.set(field, value).catch(() => {})
+    const { field, value } = setOverrideInSection(writeSection, scopeKind, scopeKey ?? sessionId, name, enabled)
+    persist(field, value)
   }
 
   const toggleSelected = (enabled: boolean) => {
@@ -519,18 +562,8 @@ function SkillPanel(props: {
       setAnchor(null)
       return
     }
-    if (settingsUnavailable) {
-      if (scopeId !== undefined) {
-        const set: Record<string, boolean> = {}
-        for (const name of selection) set[name] = enabled
-        void rpcWrite(OVERRIDES_ENDPOINTS.apply, { scope: scopeId, set })
-      }
-      setSelection(new Set<string>())
-      setAnchor(null)
-      return
-    }
-    const { field, value } = setOverridesInSection(section, scopeKind, scopeKey ?? sessionId, [...selection], enabled)
-    scope.set(field, value).catch(() => {})
+    const { field, value } = setOverridesInSection(writeSection, scopeKind, scopeKey ?? sessionId, [...selection], enabled)
+    persist(field, value)
     setSelection(new Set<string>())
     setAnchor(null)
   }
@@ -542,15 +575,8 @@ function SkillPanel(props: {
 
   const resetScope = () => {
     if (writesDisabled) return
-    if (settingsUnavailable) {
-      if (scopeId !== undefined) {
-        void rpcWrite(OVERRIDES_ENDPOINTS.reset, { scope: scopeId })
-      }
-      clearSelection()
-      return
-    }
-    const { field, value } = resetScopeInSection(section, scopeKind, scopeKey ?? sessionId)
-    scope.set(field, value).catch(() => {})
+    const { field, value } = resetScopeInSection(writeSection, scopeKind, scopeKey ?? sessionId)
+    persist(field, value)
     clearSelection()
   }
 
@@ -561,15 +587,8 @@ function SkillPanel(props: {
     const name = newName.trim()
     if (!name) return
     if (writesDisabled) return
-    if (settingsUnavailable) {
-      if (scopeId !== undefined) {
-        void rpcWrite(OVERRIDES_ENDPOINTS.apply, { scope: scopeId, set: { [name]: false } })
-      }
-      setNewName('')
-      return
-    }
-    const { field, value } = setOverrideInSection(section, scopeKind, scopeKey ?? sessionId, name, false)
-    scope.set(field, value).catch(() => {})
+    const { field, value } = setOverrideInSection(writeSection, scopeKind, scopeKey ?? sessionId, name, false)
+    persist(field, value)
     setNewName('')
   }
 
@@ -673,7 +692,7 @@ function SkillPanel(props: {
       ? React.createElement(Toast, {
           key: notice.seq,
           text: notice.text,
-          icon: React.createElement(IconWarningOutline16, { size: 14 }),
+          icon: React.createElement(IconWarningOutlineRegular, { size: 14 }),
           onDone: () => { setNotice(null) },
         })
       : null,
@@ -682,13 +701,12 @@ function SkillPanel(props: {
 
 function SkillsSettingsSection(props: {
   t: Translate
-  scope: BoundScope
-  api?: { skills?: SkillsApiFace }
-  rpc?: RpcOverridesCaller
+  scope: ConfigFormFace
+  remote?: RemoteFaces
   sessions?: SessionsFace
   workspaces?: WorkspacesFace
 }): React.ReactElement {
-  const { t, scope, api, rpc, sessions, workspaces } = props
+  const { t, scope, remote, sessions, workspaces } = props
   const [tab, setTab] = React.useState<'global' | 'workspace'>('global')
   const [workspacePath, setWorkspacePath] = React.useState<string | undefined>(undefined)
   const [, force] = React.useReducer((n: number) => n + 1, 0)
@@ -718,7 +736,7 @@ function SkillsSettingsSection(props: {
       }, t('scope.workspace')),
     ),
     tab === 'global'
-      ? React.createElement(SkillPanel, { title: t('page.global-title'), scopeKind: 'global', t, scope, api, rpc, sessions })
+      ? React.createElement(SkillPanel, { title: t('page.global-title'), scopeKind: 'global', t, scope, remote, sessions })
       : React.createElement(React.Fragment, null,
           React.createElement('div', { className: 'skills-manager-workspace-bar' },
             React.createElement('select', {
@@ -731,27 +749,29 @@ function SkillsSettingsSection(props: {
             ),
           ),
           effectiveWorkspacePath !== undefined
-            ? React.createElement(SkillPanel, { title: t('page.workspace-title'), scopeKind: 'workspace', scopeKey: effectiveWorkspacePath, t, scope, api, rpc, sessions })
+            ? React.createElement(SkillPanel, { title: t('page.workspace-title'), scopeKind: 'workspace', scopeKey: effectiveWorkspacePath, t, scope, remote, sessions })
             : React.createElement('p', { className: 'skills-manager-empty' }, t('workspace.empty')),
         ),
   )
 }
 
-function registerSettingsSection(slots: Slots, t: Translate, scope: BoundScope, api?: { skills?: SkillsApiFace }, rpc?: RpcOverridesCaller, sessions?: SessionsFace, workspaces?: WorkspacesFace): void {
-  slots.inject('settings.section', () => slots.register({ name: 'settings.section', id: 'skills-manager', order: 900, label: t('nav.settings-section') }, () =>
-    React.createElement(SkillsSettingsSection, { t, scope, api, rpc, sessions, workspaces }),
+function registerSettingsSection(slots: Slots, t: Translate, scope: ConfigFormFace, remote?: RemoteFaces, sessions?: SessionsFace, workspaces?: WorkspacesFace): void {
+  // A label thunk (not a resolved string) so the shell re-reads it after a
+  // locale switch, matching every shipped registrant.
+  slots.inject('settings.section', () => slots.register({ name: 'settings.section', id: 'skills-manager', order: 900, label: () => t('nav.settings-section') }, () =>
+    React.createElement(SkillsSettingsSection, { t, scope, remote, sessions, workspaces }),
   ))
 }
 
-function registerSessionTab(slots: Slots, t: Translate, scope: BoundScope, api?: { skills?: SkillsApiFace }, rpc?: RpcOverridesCaller, sessions?: SessionsFace): void {
-  slots.inject('conversation.view', () => slots.register({ name: 'conversation.view', id: 'skills', order: 200, label: t('nav.session-tab') }, (inject: { sessionId?: string }) =>
-    React.createElement(SkillPanel, { title: t('page.session-title'), scopeKind: 'session', sessionId: inject.sessionId, t, scope, api, rpc, sessions }),
+function registerSessionTab(slots: Slots, t: Translate, scope: ConfigFormFace, remote?: RemoteFaces, sessions?: SessionsFace): void {
+  slots.inject('conversation.view', () => slots.register({ name: 'conversation.view', id: 'skills', order: 200, label: () => t('nav.session-tab') }, (inject: { sessionId?: string }) =>
+    React.createElement(SkillPanel, { title: t('page.session-title'), scopeKind: 'session', sessionId: inject.sessionId, t, scope, remote, sessions }),
   ))
 }
 
-function registerNewSessionControl(slots: Slots, t: Translate, scope: BoundScope, api?: { skills?: SkillsApiFace }, rpc?: RpcOverridesCaller, sessions?: SessionsFace): void {
+function registerNewSessionControl(slots: Slots, t: Translate, scope: ConfigFormFace, remote?: RemoteFaces, sessions?: SessionsFace): void {
   slots.inject('conversation.input.right', () => slots.register({ name: 'conversation.input.right', id: 'skills-manager', order: 100 }, (inject: { sessionId?: string }) =>
-    React.createElement(SkillsTrigger, { t, scope, api, rpc, sessionId: inject.sessionId, sessions }),
+    React.createElement(SkillsTrigger, { t, scope, remote, sessionId: inject.sessionId, sessions }),
   ))
 }
 
@@ -762,33 +782,32 @@ function registerNewSessionControl(slots: Slots, t: Translate, scope: BoundScope
  */
 function SkillsTrigger(props: {
   t: Translate
-  scope: BoundScope
-  api?: { skills?: SkillsApiFace }
-  rpc?: RpcOverridesCaller
+  scope: ConfigFormFace
+  remote?: RemoteFaces
   sessionId?: string
   sessions?: SessionsFace
 }): React.ReactElement {
-  const { t, scope, api, rpc, sessionId, sessions } = props
-  const rpcFallback = useOverridesRpc(scope, rpc)
+  const { t, scope, remote, sessionId, sessions } = props
+  const settingsFallback = useRemoteSettings(scope, remote?.settings)
   const [open, setOpen] = React.useState(false)
   const [notice, setNotice] = React.useState<{ seq: number; text: string } | null>(null)
   const noticeSeq = React.useRef(0)
   const [, force] = React.useReducer((n: number) => n + 1, 0)
 
-  // Re-render when the settings scope settles (loading -> ready/unavailable),
-  // so the RPC fallback probe starts/ends at the right time.
+  // Re-render when the settings form settles (loading -> ready/unavailable),
+  // so the settings Remote fallback probe starts/ends at the right time.
   React.useEffect(() => scope.subscribe(() => { force() }), [scope])
 
   // The composer trigger is mounted for the whole page, so it is the earliest
   // surface that can tell the user about load-time degradations: the missing
   // workspace slot, and overrides that can neither use the settings namespace
-  // nor the authenticated RPC fallback (the probe settles to 'failed').
+  // nor the official settings Remote fallback (the probe settles to 'failed').
   React.useEffect(() => {
-    if (rpcFallback.degraded && announceOnce('settings')) {
+    if (settingsFallback.degraded && announceOnce('settings')) {
       noticeSeq.current += 1
       setNotice({ seq: noticeSeq.current, text: t('compat.settings') })
     }
-  }, [rpcFallback.degraded, t])
+  }, [settingsFallback.degraded, t])
 
   return React.createElement(
     React.Fragment,
@@ -822,14 +841,14 @@ function SkillsTrigger(props: {
         'div',
         { className: 'skills-manager-modal', onClick: (event: { stopPropagation: () => void }) => event.stopPropagation() },
         React.createElement('button', { className: 'skills-manager-close', onClick: () => setOpen(false) }, t('action.close')),
-        React.createElement(SkillPanel, { title: t('page.session-title'), scopeKind: 'session', sessionId, t, scope, api, rpc, sessions }),
+        React.createElement(SkillPanel, { title: t('page.session-title'), scopeKind: 'session', sessionId, t, scope, remote, sessions }),
       ),
     ),
     notice !== null
       ? React.createElement(Toast, {
           key: notice.seq,
           text: notice.text,
-          icon: React.createElement(IconWarningOutline16, { size: 14 }),
+          icon: React.createElement(IconWarningOutlineRegular, { size: 14 }),
           onDone: () => { setNotice(null) },
         })
       : null,
@@ -855,19 +874,18 @@ function SkillsTrigger(props: {
 function registerWorkspaceEntry(
   slots: Slots,
   t: Translate,
-  scope: BoundScope,
-  api?: { skills?: SkillsApiFace },
-  rpc?: RpcOverridesCaller,
+  scope: ConfigFormFace,
+  remote?: RemoteFaces,
   sessions?: SessionsFace,
 ): void {
   slots.inject('sidebar.workspaces.entry', () => slots.register({
     name: 'sidebar.workspaces.entry',
     id: 'skills-manager',
-    label: t('nav.workspace-entry'),
+    label: () => t('nav.workspace-entry'),
     order: 100,
-    icon: React.createElement(IconSkillOutline16),
+    icon: React.createElement(IconSkillOutlineRegular),
   }, (inject: { workspacePath?: string }) =>
-    React.createElement(SkillPanel, { title: t('page.workspace-title'), scopeKind: 'workspace', scopeKey: inject.workspacePath, t, scope, api, rpc, sessions }),
+    React.createElement(SkillPanel, { title: t('page.workspace-title'), scopeKind: 'workspace', scopeKey: inject.workspacePath, t, scope, remote, sessions }),
   ))
 }
 
