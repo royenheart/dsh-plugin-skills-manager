@@ -1,11 +1,11 @@
 {
-  "tag": "dsh-v0.1.6-alpha.1",
-  "version": "0.1.6-alpha.1",
-  "recordedAt": "2026-09-15T14:13:50.158Z",
+  "tag": "dsh-v0.1.7-alpha.1",
+  "version": "0.1.7-alpha.1",
+  "recordedAt": "2026-09-22T14:40:12.514Z",
   "pending": {
-    "tag": "dsh-v0.1.6-alpha.1",
-    "version": "0.1.6-alpha.1",
-    "pr": 6,
-    "prUrl": "https://github.com/royenheart/dsh-plugin-skills-manager/pull/6"
+    "tag": "dsh-v0.1.7-alpha.1",
+    "version": "0.1.7-alpha.1",
+    "pr": 8,
+    "prUrl": "https://github.com/royenheart/dsh-plugin-skills-manager/pull/8"
   }
 }
